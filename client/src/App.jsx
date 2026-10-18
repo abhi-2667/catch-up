@@ -404,12 +404,14 @@ function Shell() {
   const selectChannel = useCallback((id) => navigate(id ? `/c/${id}` : "/"), [navigate]);
 
   // ---- history paging: fetch the page older than the first loaded message ----
-  const loadOlder = useCallback(async (channelId, before) => {
+  const loadOlder = useCallback(async (channelId, before, beforeId) => {
     if (!channelId || !before || loadBusyRef.current.has(channelId)) return;
     loadBusyRef.current.add(channelId);
     setLoadingOlder((prev) => ({ ...prev, [channelId]: true }));
     try {
-      const { messages: older, hasMore } = await api.messages(channelId, { before, limit: 50 });
+      // before + beforeId form a (createdAt, id) tuple cursor — same-ms
+      // messages page correctly instead of being skipped
+      const { messages: older, hasMore } = await api.messages(channelId, { before, beforeId, limit: 50 });
       setMessagesByChannel((prev) => ({
         ...prev,
         [channelId]: dedupeMessages([...older, ...(prev[channelId] ?? [])]),

@@ -103,6 +103,13 @@ model Attachment {
 // Per-user read state (WhatsApp-style): a message counts as Seen for its
 // sender only when EVERY other member has a receipt — not when one person
 // opens the group. Message.isRead is maintained as that all-read flag.
+// one-shot maintenance markers — boot scans (receipt backfill/repair) run
+// once per database, not on every server start
+model BootFlag {
+  key   String   @id
+  ranAt DateTime @default(now())
+}
+
 model MessageReceipt {
   id        String   @id @default(uuid())
   messageId String

@@ -3,6 +3,7 @@ import { prisma } from "../prisma.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { markChannelRead } from "../receipts.js";
 import { deliverToChannel } from "../fanout.js";
+import { removeUploadFile } from "../uploads.js";
 
 const router = Router();
 router.use(authMiddleware);
@@ -123,27 +124,43 @@ router.get("/:channelId", async (req, res) => {
   const { channelId } = req.params;
   const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
   if (!(await ensureMember(meId, channelId))) return res.status(403).json({ error: "Not a member." });
-  const { before, around } = req.query;
+  const { before, beforeId, around } = req.query;
 
   if (around) {
     const target = await prisma.message.findUnique({ where: { id: String(around) }, include: messageInclude });
     if (!target || target.channelId !== channelId) return res.status(404).json({ error: "Message not found." });
-    // window of exactly `limit` messages centered on the target
+    // window of exactly `limit` messages centered on the target. Bounds are
+    // (createdAt, id) tuples, not bare timestamps — messages sharing the
+    // target's millisecond belong in the window and must not be skipped by a
+    // strict `lt`/`gt` timestamp comparison. (SQLite compares UUIDs as text;
+    // we only need SOME total order inside a shared millisecond.)
     const half = Math.floor((limit - 1) / 2);
     const newerTake = limit - 1 - half;
     const [older, newer] = await Promise.all([
       half > 0
         ? prisma.message.findMany({
-            where: { channelId, createdAt: { lt: target.createdAt } },
-            orderBy: { createdAt: "desc" },
+            where: {
+              channelId,
+              OR: [
+                { createdAt: { lt: target.createdAt } },
+                { createdAt: target.createdAt, id: { lt: target.id } },
+              ],
+            },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
             take: half,
             include: messageInclude,
           })
         : Promise.resolve([]),
       newerTake > 0
         ? prisma.message.findMany({
-            where: { channelId, createdAt: { gt: target.createdAt } },
-            orderBy: { createdAt: "asc" },
+            where: {
+              channelId,
+              OR: [
+                { createdAt: { gt: target.createdAt } },
+                { createdAt: target.createdAt, id: { gt: target.id } },
+              ],
+            },
+            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
             take: newerTake,
             include: messageInclude,
           })
@@ -161,12 +178,16 @@ router.get("/:channelId", async (req, res) => {
   if (before) {
     const d = new Date(before);
     if (isNaN(d.getTime())) return res.status(400).json({ error: "Invalid before cursor." });
-    where.createdAt = { lt: d };
+    // tuple cursor: strictly older than (before, beforeId) in total order.
+    // Without beforeId we fall back to a plain timestamp bound.
+    where.OR = beforeId
+      ? [{ createdAt: { lt: d } }, { createdAt: d, id: { lt: String(beforeId) } }]
+      : [{ createdAt: { lt: d } }];
   }
   // fetch one extra row to know whether older history remains
   const rows = await prisma.message.findMany({
     where,
-    orderBy: { createdAt: "desc" },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: limit + 1,
     include: messageInclude,
   });
@@ -234,7 +255,7 @@ router.put("/:messageId", async (req, res) => {
 router.delete("/:messageId", async (req, res) => {
   const meId = req.user.id;
   const { messageId } = req.params;
-  const existing = await prisma.message.findUnique({ where: { id: messageId } });
+  const existing = await prisma.message.findUnique({ where: { id: messageId }, include: { attachment: true } });
   if (!existing) return res.status(404).json({ error: "Message not found." });
   if (existing.senderId !== meId) return res.status(403).json({ error: "You can only delete your own messages." });
   if (!(await ensureMember(meId, existing.channelId))) return res.status(403).json({ error: "Not a member." });
@@ -243,6 +264,8 @@ router.delete("/:messageId", async (req, res) => {
     data: { isDeleted: true, content: "", updatedAt: new Date() },
     include: messageInclude,
   });
+  // the bytes shouldn't outlive the message
+  if (existing.attachment) removeUploadFile(existing.attachment.url);
   const payload = { id: updated.id, channelId: updated.channelId, message: updated };
   await deliverToChannel(getIo(req), updated.channelId, "message_deleted", payload);
   res.json({ message: updated });

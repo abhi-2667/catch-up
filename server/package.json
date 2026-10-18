@@ -7,6 +7,8 @@
   "scripts": {
     "dev": "node src/index.js",
     "start": "node src/index.js",
+    "test": "node --test",
+    "lint": "eslint src test",
     "prisma:push": "prisma db push",
     "prisma:studio": "prisma studio"
   },
@@ -23,6 +25,8 @@
     "socket.io": "^4.7.5"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.13.0",
     "prisma": "^5.18.0"
   }
 }

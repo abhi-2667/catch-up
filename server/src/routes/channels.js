@@ -56,16 +56,28 @@ router.get("/", async (req, res) => {
   // clears another member's badge (the old isRead-flag bug).
   // firstUnreadId = oldest still-unread message, so the client can offer
   // "jump to first unread" when the conversation is opened.
-  const withUnread = await Promise.all(
-    channels.map(async (c) => {
-      const notReadByMe = { channelId: c.id, senderId: { not: meId }, receipts: { none: { userId: meId } } };
-      const [unread, firstUnread] = await Promise.all([
-        prisma.message.count({ where: notReadByMe }),
-        prisma.message.findFirst({ where: notReadByMe, orderBy: { createdAt: "asc" }, select: { id: true } }),
-      ]);
-      return { ...channelDTO(c, meId), unread, firstUnreadId: unread > 0 ? firstUnread?.id ?? null : null };
-    })
-  );
+  // Batched into 2 queries total (was 2 per channel — an N+1).
+  const ids = channels.map((c) => c.id);
+  const notReadByMe = { channelId: { in: ids }, senderId: { not: meId }, receipts: { none: { userId: meId } } };
+  const [countRows, oldestRows] = await Promise.all([
+    prisma.message.groupBy({
+      by: ["channelId"],
+      where: notReadByMe,
+      _count: { _all: true },
+    }),
+    prisma.message.findMany({
+      where: notReadByMe,
+      orderBy: [{ channelId: "asc" }, { createdAt: "asc" }],
+      select: { id: true, channelId: true },
+    }),
+  ]);
+  const unreadBy = new Map(countRows.map((r) => [r.channelId, r._count._all]));
+  const firstBy = new Map();
+  for (const m of oldestRows) if (!firstBy.has(m.channelId)) firstBy.set(m.channelId, m.id);
+  const withUnread = channels.map((c) => {
+    const unread = unreadBy.get(c.id) ?? 0;
+    return { ...channelDTO(c, meId), unread, firstUnreadId: unread > 0 ? firstBy.get(c.id) ?? null : null };
+  });
   // sort by last message recency
   withUnread.sort(
     (a, b) => new Date(b.lastMessage?.createdAt ?? b.createdAt) - new Date(a.lastMessage?.createdAt ?? a.createdAt)

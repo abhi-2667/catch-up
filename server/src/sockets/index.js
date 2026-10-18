@@ -1,6 +1,6 @@
 import { prisma } from "../prisma.js";
 import { verifyToken } from "../middleware/auth.js";
-import { toAttachmentRow } from "../uploads.js";
+import { toAttachmentRow, removeUploadFile } from "../uploads.js";
 import { markChannelRead } from "../receipts.js";
 import { addSocket, removeSocket, deliverToChannel, getOnlineUserIds } from "../fanout.js";
 
@@ -54,7 +54,7 @@ export function registerSocketHandlers(io) {
       socket.userId = user.id;
       socket.username = user.username;
       next();
-    } catch (e) {
+    } catch {
       next(new Error("Unauthorized"));
     }
   });
@@ -150,7 +150,7 @@ export function registerSocketHandlers(io) {
     socket.on("delete_message", async ({ messageId }, ack) => {
       try {
         if (!messageId) return;
-        const existing = await prisma.message.findUnique({ where: { id: messageId } });
+        const existing = await prisma.message.findUnique({ where: { id: messageId }, include: { attachment: true } });
         if (!existing || existing.senderId !== userId) return;
         const member = await prisma.channelMember.findUnique({
           where: { userId_channelId: { userId, channelId: existing.channelId } },
@@ -161,6 +161,8 @@ export function registerSocketHandlers(io) {
           data: { isDeleted: true, content: "", updatedAt: new Date() },
           include: messageInclude,
         });
+        // the bytes shouldn't outlive the message
+        if (existing.attachment) removeUploadFile(existing.attachment.url);
         const payload = { id: updated.id, channelId: updated.channelId, message: updated };
         await fanOutChannel(updated.channelId, "message_deleted", payload);
         if (typeof ack === "function") ack(payload);

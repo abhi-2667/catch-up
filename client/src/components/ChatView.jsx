@@ -370,7 +370,7 @@ export default function ChatView({
             unreadAnchor={anchorVisible}
             hasMoreBefore={!!pageInfo.hasMore}
             loadingOlder={!!loadingOlder}
-            onLoadOlder={() => onLoadOlder?.(channel.id, messages[0]?.createdAt)}
+            onLoadOlder={() => onLoadOlder?.(channel.id, messages[0]?.createdAt, messages[0]?.id)}
             onEdit={onEdit}
             onDelete={onDelete}
             onToggleReaction={onToggleReaction}

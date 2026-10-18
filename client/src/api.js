@@ -43,9 +43,10 @@ export const api = {
   makeAdmin: (channelId, userId) => req(`/api/channels/${channelId}/admins`, { method: "POST", body: { userId } }),
   dismissAdmin: (channelId, userId) => req(`/api/channels/${channelId}/admins/${userId}`, { method: "DELETE" }),
   updateMe: (patch) => req(`/api/auth/me`, { method: "PATCH", body: patch }),
-  messages: (channelId, { limit = 100, before, around } = {}) => {
+  messages: (channelId, { limit = 100, before, beforeId, around } = {}) => {
     const p = new URLSearchParams({ limit: String(limit) });
     if (before) p.set("before", before);
+    if (beforeId) p.set("beforeId", beforeId);
     if (around) p.set("around", around);
     return req(`/api/messages/${channelId}?${p}`);
   },

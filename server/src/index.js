@@ -11,7 +11,7 @@ import authRoutes from "./routes/auth.js";
 import channelRoutes from "./routes/channels.js";
 import messageRoutes from "./routes/messages.js";
 import uploadRoutes from "./routes/uploads.js";
-import { UPLOAD_DIR } from "./uploads.js";
+import { UPLOAD_DIR, sweepOrphanUploads } from "./uploads.js";
 import { registerSocketHandlers } from "./sockets/index.js";
 import { backfillReceipts, grantHistoryReceipts, repairFalseSeen } from "./receipts.js";
 
@@ -111,6 +111,19 @@ async function ensureSeed() {
   }
 }
 
+// Receipt healing (legacy-flag backfill + false-Seen repair) scans whole
+// tables — run it once per database, not on every server start.
+async function runReceiptMaintenanceOnce() {
+  const KEY = "receipt-maintenance-v1";
+  const done = await prisma.bootFlag.findUnique({ where: { key: KEY } });
+  if (done) return;
+  const receipts = await backfillReceipts();
+  if (receipts > 0) console.log(`Backfilled ${receipts} read receipt(s) from legacy flags.`);
+  const repaired = await repairFalseSeen();
+  if (repaired > 0) console.log(`Repaired ${repaired} over-claimed Seen flag(s).`);
+  await prisma.bootFlag.upsert({ where: { key: KEY }, create: { key: KEY }, update: {} });
+}
+
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: { origin: CLIENT_URL, methods: ["GET", "POST"], credentials: true },
@@ -130,10 +143,13 @@ server.listen(PORT, async () => {
       data: { status: "OFFLINE", lastSeen: new Date() },
     });
     if (stale.count > 0) console.log(`Reset ${stale.count} ghost ONLINE user(s) to OFFLINE.`);
-    const receipts = await backfillReceipts();
-    if (receipts > 0) console.log(`Backfilled ${receipts} read receipt(s) from legacy flags.`);
-    const repaired = await repairFalseSeen();
-    if (repaired > 0) console.log(`Repaired ${repaired} over-claimed Seen flag(s).`);
+    await runReceiptMaintenanceOnce();
+    try {
+      const swept = await sweepOrphanUploads(prisma);
+      if (swept > 0) console.log(`Removed ${swept} orphaned upload(s).`);
+    } catch (e) {
+      console.error("upload sweep failed", e);
+    }
     await ensureSeed();
     await ensureGroupAdmins();
   } catch (e) {

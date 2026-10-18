@@ -54,3 +54,42 @@ export function toAttachmentRow(att) {
 export function isImage(mimeType) {
   return typeof mimeType === "string" && mimeType.startsWith("image/");
 }
+
+// Delete the stored file behind an attachment URL (best-effort — used when
+// a message is soft-deleted, so the bytes don't outlive the message).
+export function removeUploadFile(url) {
+  const filename = typeof url === "string" && url.startsWith("/uploads/") ? path.basename(url.slice(10)) : null;
+  if (!filename) return;
+  try {
+    fs.unlinkSync(path.join(UPLOAD_DIR, filename));
+  } catch {}
+}
+
+// Boot sweep: delete files no Attachment row references anymore (crashed
+// deletes, stray copies). Files younger than minAgeMs are skipped so an
+// in-flight send can't lose its upload to a restart race.
+export async function sweepOrphanUploads(prisma, { minAgeMs = 60 * 60 * 1000 } = {}) {
+  const fsp = await import("fs/promises");
+  let files;
+  try {
+    files = await fsp.readdir(UPLOAD_DIR);
+  } catch {
+    return 0;
+  }
+  if (files.length === 0) return 0;
+  const rows = await prisma.attachment.findMany({ select: { url: true } });
+  const referenced = new Set(rows.map((r) => path.basename(r.url)));
+  const cutoff = Date.now() - minAgeMs;
+  let removed = 0;
+  for (const f of files) {
+    if (f === ".gitkeep" || referenced.has(f)) continue;
+    const abs = path.join(UPLOAD_DIR, f);
+    try {
+      const st = await fsp.stat(abs);
+      if (st.mtimeMs > cutoff) continue;
+      await fsp.unlink(abs);
+      removed++;
+    } catch {}
+  }
+  return removed;
+}
