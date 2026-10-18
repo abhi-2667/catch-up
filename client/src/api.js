@@ -55,6 +55,7 @@ export const api = {
     return req(`/api/messages/search?${p}`);
   },
   markRead: (channelId) => req(`/api/messages/${channelId}/read`, { method: "POST" }),
+  readAll: () => req("/api/messages/read-all", { method: "POST" }),
   editMessage: (messageId, content) => req(`/api/messages/${messageId}`, { method: "PUT", body: { content } }),
   deleteMessage: (messageId) => req(`/api/messages/${messageId}`, { method: "DELETE" }),
   toggleReaction: (messageId, emoji) => req(`/api/messages/${messageId}/reactions`, { method: "POST", body: { emoji } }),

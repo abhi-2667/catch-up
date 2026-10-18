@@ -35,6 +35,8 @@ export default function MessageList({
   onDiscard,
   onOpenImage,
   onOpenProfile,
+  onQuote,
+  onJumpToMessage,
 }) {
   const bottomRef = useRef(null);
   const scrollRef = useRef(null);
@@ -242,6 +244,8 @@ export default function MessageList({
                 onDiscard={onDiscard}
                 onOpenImage={onOpenImage}
                 onOpenProfile={onOpenProfile}
+                onQuote={onQuote}
+                onJumpToMessage={onJumpToMessage}
               />
             </div>
           );

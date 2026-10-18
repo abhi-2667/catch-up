@@ -26,7 +26,7 @@ export function formatBytes(n) {
 }
 
 export default forwardRef(function MessageInput(
-  { socket, channelId, meId, onSent, onPending, onAcked, onFailed, disabled },
+  { socket, channelId, meId, onSent, onPending, onAcked, onFailed, disabled, replyTo = null, onClearReply },
   ref
 ) {
   const [value, setValue] = useState("");
@@ -179,6 +179,9 @@ export default forwardRef(function MessageInput(
       isDeleted: false,
       reactions: [],
       attachment: att ?? undefined,
+      replyTo: replyTo
+        ? { id: replyTo.id, content: replyTo.content, senderId: replyTo.sender?.id, sender: replyTo.sender, isDeleted: false }
+        : undefined,
       pending: true,
       createdAt: now,
       updatedAt: now,
@@ -191,9 +194,16 @@ export default forwardRef(function MessageInput(
     setValue("");
     setShowEmoji(false);
     clearStaged();
+    onClearReply?.();
     if (taRef.current) taRef.current.style.height = "auto";
     onSent?.();
-    emitAck(socket, "send_message", { channelId, content: text, clientId, ...(att ? { attachment: att } : {}) })
+    emitAck(socket, "send_message", {
+      channelId,
+      content: text,
+      clientId,
+      ...(att ? { attachment: att } : {}),
+      ...(replyTo?.id ? { replyToId: replyTo.id } : {}),
+    })
       .then((real) => {
         if (real?.id) onAcked?.(clientId, real);
         else if (real === undefined) onFailed?.(clientId); // socket down — never attempted
@@ -222,6 +232,27 @@ export default forwardRef(function MessageInput(
             width={320}
             previewConfig={{ showPreview: false }}
           />
+        </div>
+      )}
+
+      {replyTo && (
+        <div className="mb-2 flex items-center gap-2 rounded-xl border-l-4 border-indigo-400 bg-indigo-50/80 px-2.5 py-1.5 animate-fade-in dark:border-indigo-500 dark:bg-indigo-500/15">
+          <div className="min-w-0 flex-1">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-300">
+              Replying to {replyTo.sender?.username ?? "someone"}
+            </p>
+            <p className="truncate text-xs text-zinc-600 dark:text-zinc-300">
+              {replyTo.isDeleted ? "Message deleted" : replyTo.content || "📎 Attachment"}
+            </p>
+          </div>
+          <button
+            onClick={onClearReply}
+            title="Cancel reply"
+            aria-label="Cancel reply"
+            className="shrink-0 rounded-lg p-1.5 text-zinc-500 hover:bg-indigo-100 hover:text-zinc-700 dark:text-zinc-400 dark:hover:bg-indigo-500/25"
+          >
+            <X size={15} />
+          </button>
         </div>
       )}
 

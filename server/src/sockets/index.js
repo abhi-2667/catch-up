@@ -10,6 +10,16 @@ const messageInclude = {
   sender: { select: { id: true, username: true, avatarUrl: true } },
   reactions: { include: { user: { select: { id: true, username: true } } } },
   attachment: true,
+  replyTo: {
+    select: {
+      id: true,
+      content: true,
+      senderId: true,
+      createdAt: true,
+      isDeleted: true,
+      sender: { select: { id: true, username: true } },
+    },
+  },
 };
 
 // per-user send flood guard: bursts are fine, sustained flooding isn't.
@@ -64,7 +74,7 @@ export function registerSocketHandlers(io) {
       if (typeof channelId === "string") socket.leave(channelId);
     });
 
-    socket.on("send_message", async ({ channelId, content, clientId, attachment }, ack) => {
+    socket.on("send_message", async ({ channelId, content, clientId, attachment, replyToId }, ack) => {
       // every early-return acks an { error } so the client fails fast
       // (instant red "not delivered") instead of waiting out the 8s timeout
       const fail = (error) => {
@@ -82,12 +92,17 @@ export function registerSocketHandlers(io) {
           where: { userId_channelId: { userId, channelId } },
         });
         if (!member) return fail("You're not a member of this conversation.");
+        // quote-reply target must live in the same channel (or be dropped)
+        const reply = replyToId
+          ? await prisma.message.findFirst({ where: { id: String(replyToId), channelId }, select: { id: true } })
+          : null;
         const message = await prisma.message.create({
           data: {
             channelId,
             senderId: userId,
             content: text,
             ...(attRow ? { attachment: { create: attRow } } : {}),
+            ...(reply ? { replyToId: reply.id } : {}),
           },
           include: messageInclude,
         });

@@ -57,6 +57,9 @@ export default function Sidebar({
   onNewDM,
   onNewGroup,
   onJumpToMessage,
+  onMarkRead,
+  onMarkAllRead,
+  onToggleMute,
   users,
   presence,
   connected,
@@ -67,6 +70,7 @@ export default function Sidebar({
   const [query, setQuery] = useState("");
   const [msgResults, setMsgResults] = useState([]); // global message search
   const [msgSearching, setMsgSearching] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState(null); // right-click menu { channelId, x, y }
   const [showNew, setShowNew] = useState(false);
   const [userQuery, setUserQuery] = useState("");
   const [groupName, setGroupName] = useState("");
@@ -257,6 +261,16 @@ export default function Sidebar({
 
   const channelById = useMemo(() => new Map(channels.map((c) => [c.id, c])), [channels]);
 
+  // close the row context menu on Escape / scroll-away
+  useEffect(() => {
+    if (!ctxMenu) return;
+    function onKey(e) {
+      if (e.key === "Escape") setCtxMenu(null);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [ctxMenu]);
+
   const isOnline = (c) => {
     if (c.isGroup) return false;
     const peer = c.peer;
@@ -327,6 +341,16 @@ export default function Sidebar({
             </span>
           </p>
         </div>
+        {counts.unread > 0 && (
+          <button
+            onClick={onMarkAllRead}
+            title="Mark all as read"
+            aria-label="Mark all conversations as read"
+            className="rounded-xl p-2.5 text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-800"
+          >
+            <CheckCheck size={19} />
+          </button>
+        )}
         <button
           onClick={() => setShowNew(true)}
           title="New chat (start a DM or group)"
@@ -456,6 +480,10 @@ export default function Sidebar({
               key={c.id}
               role="listitem"
               onClick={() => onSelect(c.id)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setCtxMenu({ channelId: c.id, x: e.clientX, y: e.clientY });
+              }}
               aria-current={active ? "true" : undefined}
               className={`group flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition ${
                 active
@@ -488,6 +516,7 @@ export default function Sidebar({
                     }`}
                   >
                     {c.isGroup ? c.name : c.name}
+                    {c.muted && <VolumeX size={13} className="ml-1 inline-block -mt-0.5 shrink-0 text-zinc-400" aria-label="Muted" />}
                   </span>
                   {c.lastMessage && (
                     <span
@@ -819,6 +848,58 @@ export default function Sidebar({
           </div>
         </div>
       )}
+
+      {/* conversation row context menu (right-click) */}
+      {ctxMenu &&
+        (() => {
+          const c = channelById.get(ctxMenu.channelId);
+          if (!c) return null;
+          const item = "flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-sm text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800";
+          return (
+            <>
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setCtxMenu(null)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setCtxMenu(null);
+                }}
+              />
+              <div
+                role="menu"
+                className="fixed z-50 w-56 rounded-2xl border border-zinc-200 bg-white p-1.5 shadow-pop animate-pop-in dark:border-zinc-700 dark:bg-zinc-900"
+                style={{
+                  left: Math.max(8, Math.min(ctxMenu.x, window.innerWidth - 240)),
+                  top: Math.max(8, Math.min(ctxMenu.y, window.innerHeight - 140)),
+                }}
+              >
+                {(c.unread ?? 0) > 0 && (
+                  <button
+                    role="menuitem"
+                    onClick={() => {
+                      onMarkRead?.(c.id);
+                      setCtxMenu(null);
+                    }}
+                    className={item}
+                  >
+                    <CheckCheck size={16} /> Mark as read
+                  </button>
+                )}
+                <button
+                  role="menuitem"
+                  onClick={() => {
+                    onToggleMute?.(c.id, !c.muted);
+                    setCtxMenu(null);
+                  }}
+                  className={item}
+                >
+                  {c.muted ? <Volume2 size={16} /> : <VolumeX size={16} />}
+                  {c.muted ? "Unmute" : "Mute"} notifications
+                </button>
+              </div>
+            </>
+          );
+        })()}
     </div>
   );
 }

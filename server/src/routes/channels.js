@@ -11,6 +11,7 @@ const memberUserSelect = { id: true, username: true, status: true, lastSeen: tru
 
 function channelDTO(c, meId) {
   const others = c.members.filter((m) => m.userId !== meId);
+  const mine = c.members.find((m) => m.userId === meId);
   const lastMessage = c.messages?.[0] ?? null;
   let displayName = c.name;
   if (!c.isGroup) {
@@ -24,6 +25,7 @@ function channelDTO(c, meId) {
     name: displayName,
     isGroup: c.isGroup,
     onlyAdminsCanAdd: c.onlyAdminsCanAdd ?? false,
+    muted: mine?.muted ?? false,
     createdAt: c.createdAt,
     peer,
     members: c.members.map((m) => ({ ...m.user, role: m.role })),
@@ -168,10 +170,19 @@ async function loadDTO(channelId, meId) {
 }
 
 // PATCH /api/channels/:channelId — group settings.
+// { muted } any member, any channel type (personal notification switch).
 // { name } any member; { onlyAdminsCanAdd } admins only.
 router.patch("/:channelId", async (req, res) => {
   const meId = req.user.id;
   const { channelId } = req.params;
+  // personal setting first — mute applies to DMs too, needs no admin gate,
+  // and must never be broadcast (it's only meaningful to one member)
+  if (req.body?.muted !== undefined) {
+    const mine = await myMembership(meId, channelId);
+    if (!mine) return res.status(403).json({ error: "Not a member." });
+    await prisma.channelMember.update({ where: { id: mine.id }, data: { muted: !!req.body.muted } });
+    return res.json({ channel: await loadDTO(channelId, meId) });
+  }
   const gate = await requireGroupMember(meId, channelId);
   if (gate.error) return res.status(gate.error).json({ error: "Not allowed." });
   const data = {};

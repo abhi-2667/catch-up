@@ -40,6 +40,7 @@ model ChannelMember {
   userId    String
   channelId String
   role      String  @default("MEMBER") // ADMIN or MEMBER (groups; DMs ignore)
+  muted     Boolean @default(false) // per-user conversation mute (mine only)
   createdAt DateTime @default(now())
   user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
   channel   Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
@@ -64,6 +65,11 @@ model Message {
   reactions Reaction[]
   attachment Attachment?
   receipts MessageReceipt[]
+
+  // quote-reply: the original survives as a stub if the target is deleted
+  replyToId String?
+  replyTo   Message?  @relation("ReplyTo", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies   Message[] @relation("ReplyTo")
 
   @@index([channelId, createdAt])
 }

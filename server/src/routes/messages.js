@@ -11,6 +11,17 @@ const messageInclude = {
   sender: { select: { id: true, username: true, avatarUrl: true } },
   reactions: { include: { user: { select: { id: true, username: true } } } },
   attachment: true,
+  // quote-reply: the quoted message travels with the reply
+  replyTo: {
+    select: {
+      id: true,
+      content: true,
+      senderId: true,
+      createdAt: true,
+      isDeleted: true,
+      sender: { select: { id: true, username: true } },
+    },
+  },
 };
 
 function getIo(req) {
@@ -162,6 +173,27 @@ router.get("/:channelId", async (req, res) => {
   const hasMore = rows.length > limit;
   // newest N, returned oldest-first for rendering
   res.json({ messages: rows.slice(0, limit).reverse(), hasMore });
+});
+
+// POST /api/messages/read-all — clear every unread badge in one call
+// (must stay above /:channelId routes so "read-all" isn't a channel id)
+router.post("/read-all", async (req, res) => {
+  const meId = req.user.id;
+  const rows = await prisma.channelMember.findMany({ where: { userId: meId }, select: { channelId: true } });
+  const io = getIo(req);
+  const readAt = new Date().toISOString();
+  for (const r of rows) {
+    const fullyRead = await markChannelRead(r.channelId, meId);
+    if (fullyRead.length > 0 && io) {
+      await deliverToChannel(io, r.channelId, "messages_read", {
+        channelId: r.channelId,
+        readerId: meId,
+        readAt,
+        messageIds: fullyRead,
+      });
+    }
+  }
+  res.json({ ok: true });
 });
 
 // POST /api/messages/:channelId/read — record my per-user receipts; the

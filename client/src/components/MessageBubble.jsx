@@ -14,6 +14,7 @@ import {
   MoreHorizontal,
   Copy,
   SmilePlus,
+  Reply,
 } from "lucide-react";
 import { formatBytes } from "./MessageInput.jsx";
 import { api } from "../api.js";
@@ -128,6 +129,8 @@ export default function MessageBubble({
   onDiscard,
   onOpenImage,
   onOpenProfile,
+  onQuote,
+  onJumpToMessage,
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(msg.content);
@@ -192,6 +195,28 @@ export default function MessageBubble({
             className={`mb-0.5 text-left text-xs font-semibold hover:underline ${nameColor(senderName)}`}
           >
             {senderName}
+          </button>
+        )}
+
+        {msg.replyTo && (
+          <button
+            type="button"
+            onClick={() => onJumpToMessage?.(msg.replyTo.id)}
+            title="Jump to the quoted message"
+            className={`mb-1.5 flex w-full items-start gap-2 rounded-xl border-l-[3px] px-2.5 py-1.5 text-left text-xs transition ${
+              mine
+                ? "border-white/70 bg-white/15 hover:bg-white/25"
+                : "border-indigo-400 bg-zinc-100 hover:bg-zinc-200/70 dark:border-indigo-500 dark:bg-zinc-700/60 dark:hover:bg-zinc-700"
+            }`}
+          >
+            <span className="min-w-0 flex-1">
+              <span className={`block font-semibold ${mine ? "text-indigo-100" : nameColor(msg.replyTo.sender?.username)}`}>
+                {msg.replyTo.sender?.username ?? "Unknown"}
+              </span>
+              <span className={`block truncate ${mine ? "text-white/80" : "text-zinc-500 dark:text-zinc-300"}`}>
+                {msg.replyTo.isDeleted ? "Message deleted" : msg.replyTo.content || "📎 Attachment"}
+              </span>
+            </span>
           </button>
         )}
 
@@ -405,6 +430,14 @@ export default function MessageBubble({
                 </div>
               </>
             )}
+            <button
+              title="Reply"
+              aria-label="Reply"
+              onClick={() => onQuote?.(msg)}
+              className="rounded-lg p-2 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+            >
+              <Reply size={16} />
+            </button>
             {msg.content && (
               <button
                 title="Copy text"
@@ -505,6 +538,15 @@ export default function MessageBubble({
                       </div>
                     </>
                   )}
+                  <button
+                    onClick={() => {
+                      onQuote?.(msg);
+                      setActionsOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-sm text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                  >
+                    <Reply size={16} /> Reply
+                  </button>
                   {msg.content && (
                     <button
                       onClick={() => {

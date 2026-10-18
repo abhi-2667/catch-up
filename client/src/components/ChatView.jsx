@@ -14,6 +14,8 @@ import {
   Search,
   ChevronUp,
   ChevronDown,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import MessageList, { ReadFooter } from "./MessageList.jsx";
 import MessageInput from "./MessageInput.jsx";
@@ -46,6 +48,7 @@ export default function ChatView({
   onDiscard,
   onOpenImage,
   onOpenProfile,
+  onToggleMute,
   users = [],
   onRename,
   onAddMembers,
@@ -64,6 +67,7 @@ export default function ChatView({
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [matchIdx, setMatchIdx] = useState(0);
+  const [replyTo, setReplyTo] = useState(null); // quote-reply target
   const inputApiRef = useRef(null); // staged-file target for the drop zone
   const [dragging, setDragging] = useState(false);
 
@@ -96,6 +100,7 @@ export default function ChatView({
     setSearchQuery("");
     setSearchResults([]);
     setMatchIdx(0);
+    setReplyTo(null);
   }, [channel?.id]);
 
   useEffect(() => {
@@ -373,6 +378,8 @@ export default function ChatView({
             onDiscard={onDiscard}
             onOpenImage={onOpenImage}
             onOpenProfile={onOpenProfile}
+            onQuote={setReplyTo}
+            onJumpToMessage={onJumpToMessage}
           />
           <ReadFooter messages={messages} meId={meId} />
         </div>
@@ -386,6 +393,8 @@ export default function ChatView({
           onAcked={onAcked}
           onFailed={onFailed}
           disabled={!connected}
+          replyTo={replyTo}
+          onClearReply={() => setReplyTo(null)}
         />
       </div>
 
@@ -422,6 +431,21 @@ export default function ChatView({
                 <p className="truncate text-xs text-zinc-500 dark:text-zinc-400">{subtitle}</p>
               </div>
             </div>
+
+            <button
+              onClick={() => onToggleMute?.(channel.id, !channel.muted)}
+              className={`mt-3 flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-[13px] font-medium transition ${
+                channel.muted
+                  ? "bg-amber-50 text-amber-700 hover:bg-amber-100 dark:bg-amber-500/10 dark:text-amber-300 dark:hover:bg-amber-500/20"
+                  : "text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              }`}
+            >
+              {channel.muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+              <span className="flex-1 text-left">
+                {channel.muted ? "Notifications muted" : "Mute notifications"}
+              </span>
+              <span className="text-[11px] text-zinc-400">{channel.muted ? "On" : "Off"}</span>
+            </button>
 
             <h4 className="mt-5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
               Members · {channel.members?.length ?? 0}

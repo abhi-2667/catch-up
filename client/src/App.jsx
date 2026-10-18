@@ -161,6 +161,7 @@ function Shell() {
         [msg.channelId]: dedupeMessages(reconcileList(prev[msg.channelId] ?? [], msg)),
       }));
       if (!firstDelivery) return;
+      const chan = channelsRef.current.find((c) => c.id === msg.channelId);
       setChannels((prev) =>
         prev.map((c) => {
           if (c.id !== msg.channelId) return c;
@@ -172,7 +173,8 @@ function Shell() {
           };
         })
       );
-      if (!mine) {
+      // muted conversations still badge, but stay silent
+      if (!mine && !chan?.muted) {
         playReceive();
         // background ping when the tab is hidden and notifications are on
         try {
@@ -594,6 +596,43 @@ function Shell() {
     });
   }, []);
 
+  // ---- read state + per-conversation mute ----
+  const handleMarkRead = useCallback(
+    async (channelId) => {
+      try {
+        await api.markRead(channelId);
+        socket?.emit("mark_read", { channelId });
+        setChannels((prev) => prev.map((c) => (c.id === channelId ? { ...c, unread: 0 } : c)));
+      } catch {
+        toast("Couldn't mark as read", "error");
+      }
+    },
+    [socket]
+  );
+
+  const handleMarkAllRead = useCallback(async () => {
+    try {
+      await api.readAll();
+      const open = activeIdRef.current;
+      if (open) socket?.emit("mark_read", { channelId: open });
+      setChannels((prev) => prev.map((c) => ({ ...c, unread: 0 })));
+      toast("All conversations marked as read", "success");
+    } catch {
+      toast("Couldn't mark everything as read", "error");
+    }
+  }, [socket]);
+
+  const handleToggleMute = useCallback(async (channelId, muted) => {
+    // optimistic — mute is a personal switch, no one else sees it
+    setChannels((prev) => prev.map((c) => (c.id === channelId ? { ...c, muted } : c)));
+    try {
+      await api.setChannelSettings(channelId, { muted });
+    } catch (e) {
+      setChannels((prev) => prev.map((c) => (c.id === channelId ? { ...c, muted: !muted } : c)));
+      toast(e.message || "Couldn't update notifications", "error");
+    }
+  }, []);
+
   const handleRetry = useCallback(
     async (msg) => {
       const { clientId, channelId, content, attachment } = msg;
@@ -750,6 +789,9 @@ function Shell() {
           onNewDM={handleNewDM}
           onNewGroup={handleNewGroup}
           onJumpToMessage={jumpToMessage}
+          onMarkRead={handleMarkRead}
+          onMarkAllRead={handleMarkAllRead}
+          onToggleMute={handleToggleMute}
           users={users}
           presence={presence}
           connected={connected}
@@ -789,6 +831,7 @@ function Shell() {
           onAddMembers={handleAddMembers}
           onRemoveMember={handleRemoveMember}
           onToggleInvitePolicy={handleToggleInvitePolicy}
+          onToggleMute={handleToggleMute}
           onMakeAdmin={handleMakeAdmin}
           onDismissAdmin={handleDismissAdmin}
         />
