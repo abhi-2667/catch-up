@@ -386,6 +386,61 @@ test("boot sweep: reference union covers avatars AND room images; repairs broken
   assert.ok(userA.id && userB.id);
 });
 
+test("pins: admin-gated in groups, open in DMs, listed, cleared by deletion", async () => {
+  const { token: tokA, user: userA } = await signup(`t_pin_${stamp()}`);
+  const { token: tokB, user: userB } = await signup(`t_pinb_${stamp()}`);
+  const { channel } = await api("/api/channels/group", {
+    method: "POST",
+    body: { name: `pin_${stamp()}`, memberIds: [userB.id] },
+    token: tokA,
+  });
+
+  const sA = await connect(tokA);
+  const sB = await connect(tokB);
+  const events = [];
+  sB.on("message:pin", (e) => events.push(e));
+  const sent = await emitAck(sA, "send_message", { channelId: channel.id, content: "pin me", clientId: "pin1" });
+
+  // plain group members may not pin
+  await assert.rejects(
+    () => api(`/api/messages/${sent.id}/pin`, { method: "POST", body: { pinned: true }, token: tokB }),
+    /403/,
+    "non-admin member can't pin in a group"
+  );
+
+  // the group admin pins → fan-out carries the room count, panel lists it
+  const pinned = await api(`/api/messages/${sent.id}/pin`, { method: "POST", body: { pinned: true }, token: tokA });
+  assert.equal(pinned.pinned, true);
+  assert.equal(pinned.pins, 1);
+  await new Promise((r) => setTimeout(r, 250));
+  assert.equal(events.length, 1, "members receive the pin fan-out");
+  assert.equal(events[0].pins, 1, "fan-out carries the new room pin count");
+
+  const listed = await api(`/api/messages/${channel.id}/pins`, { token: tokB });
+  assert.equal(listed.pins.length, 1, "any member can view the pins list");
+  assert.equal(listed.pins[0].id, sent.id);
+  const forB = (await api("/api/channels", { token: tokB })).channels.find((c) => c.id === channel.id);
+  assert.equal(forB.pins, 1, "sidebar glyph count");
+
+  // DMs: either side may pin freely
+  const dm = await api("/api/channels/dm", { method: "POST", body: { userId: userB.id }, token: tokA });
+  const sent2 = await emitAck(sA, "send_message", { channelId: dm.channel.id, content: "dm pin", clientId: "pin2" });
+  const dmPin = await api(`/api/messages/${sent2.id}/pin`, { method: "POST", body: { pinned: true }, token: tokB });
+  assert.equal(dmPin.pinned, true, "DM participants pin without admin rights");
+
+  // deleting the pinned message clears it from the panel AND the glyph
+  await api(`/api/messages/${sent.id}`, { method: "DELETE", token: tokA });
+  const afterDel = await api(`/api/messages/${channel.id}/pins`, { token: tokB });
+  assert.equal(afterDel.pins.length, 0, "deleted messages leave the pins panel");
+  const forB2 = (await api("/api/channels", { token: tokB })).channels.find((c) => c.id === channel.id);
+  assert.equal(forB2.pins, 0, "glyph clears when the pinned message dies");
+
+  // and plain unpin works where pinning was allowed
+  const unpinned = await api(`/api/messages/${sent2.id}/pin`, { method: "POST", body: { pinned: false }, token: tokB });
+  assert.equal(unpinned.pinned, false, "unpin via pinned:false");
+  assert.ok(userA.id && userB.id);
+});
+
 test("quote-reply: same-channel enforced, stub survives deletion", async () => {
   const { token, user: userA } = await signup(`t_quote_${stamp()}`);
   const { user: userB } = await signup(`t_quoteb_${stamp()}`);

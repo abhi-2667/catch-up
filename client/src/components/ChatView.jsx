@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Camera,
+  Pin,
   PanelRight,
   ArrowLeft,
   Pencil,
@@ -22,7 +23,7 @@ import {
 import MessageList, { ReadFooter } from "./MessageList.jsx";
 import ChannelAvatar from "./ChannelAvatar.jsx";
 import MessageInput from "./MessageInput.jsx";
-import { lastSeenText } from "./MessageBubble.jsx";
+import { lastSeenText, timeAgo } from "./MessageBubble.jsx";
 import Avatar from "./Avatar.jsx";
 import { api } from "../api.js";
 
@@ -64,6 +65,7 @@ export default function ChatView({
   onMakeAdmin,
   onDismissAdmin,
   onSetImage,
+  onTogglePin,
 }) {
   const [showInfo, setShowInfo] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -79,8 +81,12 @@ export default function ChatView({
   // moderation: server admins anywhere, group admins inside their groups
   const canModerateOthers =
     meIsAdmin || (channel?.isGroup && channel.members?.some((m) => m.id === meId && m.role === "ADMIN"));
+  // pinning mirrors the server rule: either side of a DM, admins in groups
+  const canPin = !channel?.isGroup || !!canModerateOthers;
   const [reports, setReports] = useState([]); // open reports on this group
   const [reportsError, setReportsError] = useState("");
+  const [pins, setPins] = useState([]); // pinned messages in this room
+  const [pinsError, setPinsError] = useState("");
   const inputApiRef = useRef(null); // staged-file target for the drop zone
   const imgInputRef = useRef(null); // group-avatar file picker
   const [dragging, setDragging] = useState(false);
@@ -117,6 +123,8 @@ export default function ChatView({
     setReplyTo(null);
     setReports([]);
     setReportsError("");
+    setPins([]);
+    setPinsError("");
   }, [channel?.id]);
 
   const loadReports = useCallback(async () => {
@@ -135,6 +143,31 @@ export default function ChatView({
   useEffect(() => {
     if (showInfo && channel?.isGroup && canModerateOthers) loadReports();
   }, [showInfo, channel?.id, canModerateOthers, loadReports]);
+
+  const loadPins = useCallback(async () => {
+    try {
+      const { pins: list } = await api.channelPins(channel?.id);
+      setPins(Array.isArray(list) ? list : []);
+      setPinsError("");
+    } catch (e) {
+      setPinsError(e?.message || "Couldn't load pins.");
+    }
+  }, [channel?.id]);
+
+  // pins panel: fetch on open (mirrors reports) and live-refresh whenever a
+  // pin event lands for THIS room (App separately patches chips + glyph)
+  useEffect(() => {
+    if (showInfo && channel?.id) loadPins();
+  }, [showInfo, channel?.id, loadPins]);
+
+  useEffect(() => {
+    if (!showInfo || !socket || !channel?.id) return;
+    const onPin = (e) => {
+      if (e?.channelId === channel.id) loadPins();
+    };
+    socket.on("message:pin", onPin);
+    return () => socket.off("message:pin", onPin);
+  }, [showInfo, socket, channel?.id, loadPins]);
 
   async function dismissReport(reportId) {
     try {
@@ -419,6 +452,8 @@ export default function ChatView({
             onQuote={setReplyTo}
             onJumpToMessage={onJumpToMessage}
             canModerate={!!canModerateOthers}
+            canPin={canPin}
+            onTogglePin={onTogglePin}
             onReport={onReport}
           />
           <ReadFooter messages={messages} meId={meId} />
@@ -531,6 +566,45 @@ export default function ChatView({
               </span>
               <span className="text-[11px] text-zinc-500 dark:text-zinc-400">{channel.archived ? "Shown" : "Hidden"}</span>
             </button>
+
+            {pins.length > 0 && (
+              <div className="mt-5">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                  Pinned · {pins.length}
+                </h4>
+                {pinsError && <p className="mt-2 text-xs text-red-600">{pinsError}</p>}
+                <div className="mt-2 space-y-1">
+                  {pins.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      title="Jump to message"
+                      onClick={() => {
+                        onJumpToMessage?.(p.channelId, p.id);
+                        setShowInfo(false);
+                      }}
+                      className="flex w-full items-start gap-2.5 rounded-xl px-2 py-2 text-left transition hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      <Avatar user={p.sender} size={26} />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-baseline justify-between gap-2">
+                          <span className="truncate text-xs font-semibold text-zinc-800 dark:text-zinc-100">
+                            {p.sender?.username}
+                          </span>
+                          <span className="shrink-0 text-[10px] text-zinc-400">{timeAgo(p.createdAt)}</span>
+                        </span>
+                        <span className="mt-0.5 block truncate text-xs text-zinc-500 dark:text-zinc-400">
+                          {p.isDeleted
+                            ? "Message deleted"
+                            : p.content || (p.attachment ? `📎 ${p.attachment.name}` : "Attachment")}
+                        </span>
+                      </span>
+                      <Pin size={13} className="mt-1 shrink-0 text-indigo-400" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {channel.isGroup && canModerateOthers && (
               <div className="mt-5">

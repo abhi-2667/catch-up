@@ -246,6 +246,32 @@ function Shell() {
       } catch {}
     };
 
+    // pin/unpin fan-out: bubble chips read message.pinnedAt, the sidebar
+    // glyph reads c.pins (both patched here); the open pins panel refetches
+    // itself — ChatView keeps its own listener for that
+    const onPin = ({ channelId: cid, messageId: mid, pinned, message, pins: count }) => {
+      if (!cid || !mid) return;
+      if (typeof count === "number") {
+        setChannels((prev) => prev.map((c) => (c.id === cid ? { ...c, pins: count } : c)));
+      }
+      setMessagesByChannel((prev) => {
+        if (!prev[cid]) return prev;
+        return {
+          ...prev,
+          [cid]: prev[cid].map((m) =>
+            m.id === mid
+              ? {
+                  ...m,
+                  pinnedAt: pinned ? message?.pinnedAt ?? new Date().toISOString() : null,
+                  pinnedById: pinned ? message?.pinnedById ?? null : null,
+                  pinner: pinned ? message?.pinner ?? m.pinner ?? null : null,
+                }
+              : m
+          ),
+        };
+      });
+    };
+
     const onTyping = ({ channelId, username, typing, userId }) => {
       if (userId === user?.id) return;
       const key = `${channelId}:${username}`;
@@ -397,6 +423,7 @@ function Shell() {
 
     socket.on("receive_message", onMessage);
     socket.on("mention", onMention);
+    socket.on("message:pin", onPin);
     socket.on("message_updated", onUpdated);
     socket.on("message_deleted", onDeleted);
     socket.on("reaction_updated", onReaction);
@@ -410,6 +437,7 @@ function Shell() {
     return () => {
       socket.off("receive_message", onMessage);
       socket.off("mention", onMention);
+      socket.off("message:pin", onPin);
       socket.off("message_updated", onUpdated);
       socket.off("message_deleted", onDeleted);
       socket.off("reaction_updated", onReaction);
@@ -615,6 +643,16 @@ function Shell() {
     },
     [socket]
   );
+
+  // pin state flows back through the message:pin fan-out (one event feeds
+  // chips, sidebar glyph and panel); this call just reports failures
+  const handleTogglePin = useCallback(async (messageId, pinned) => {
+    try {
+      await api.togglePin(messageId, pinned);
+    } catch (e) {
+      toast(e?.message || "Couldn't update the pin.", "error");
+    }
+  }, []);
 
   // ---- reliable-send lifecycle (optimistic pending → ack → failed/retry) ----
   const handlePending = useCallback((temp) => {
@@ -973,6 +1011,7 @@ function Shell() {
           users={users}
           onRename={handleRename}
           onSetImage={handleSetChannelImage}
+          onTogglePin={handleTogglePin}
           onAddMembers={handleAddMembers}
           onRemoveMember={handleRemoveMember}
           onToggleInvitePolicy={handleToggleInvitePolicy}

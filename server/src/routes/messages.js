@@ -12,6 +12,7 @@ const messageInclude = {
   sender: { select: { id: true, username: true, avatarUrl: true } },
   reactions: { include: { user: { select: { id: true, username: true } } } },
   attachment: true,
+  pinner: { select: { id: true, username: true, avatarUrl: true } },
   // quote-reply: the quoted message travels with the reply
   replyTo: {
     select: {
@@ -52,6 +53,14 @@ async function canModerate(meId, message) {
     select: { role: true },
   });
   return mine?.role === "ADMIN";
+}
+
+// Who may pin in a message's room: either side of a DM (they're equals),
+// admins in groups (group admin or server admin — same rule as moderation).
+async function canPin(meId, message) {
+  const ch = await prisma.channel.findUnique({ where: { id: message.channelId }, select: { isGroup: true } });
+  if (!ch?.isGroup) return ensureMember(meId, message.channelId);
+  return canModerate(meId, message);
 }
 
 // GET /api/messages/info/:messageId — WhatsApp-style message info:
@@ -243,6 +252,21 @@ router.post("/:channelId/read", async (req, res) => {
   res.json({ ok: true, read: fullyRead.length });
 });
 
+// GET /api/messages/:channelId/pins — the room's pinned messages, newest
+// pin first. Members only (viewing pins needs no admin); the panel jumps
+// to a message when one is clicked.
+router.get("/:channelId/pins", async (req, res) => {
+  const meId = req.user.id;
+  const { channelId } = req.params;
+  if (!(await ensureMember(meId, channelId))) return res.status(403).json({ error: "Not a member." });
+  const pins = await prisma.message.findMany({
+    where: { channelId, pinnedAt: { not: null } },
+    orderBy: { pinnedAt: "desc" },
+    include: messageInclude,
+  });
+  res.json({ pins });
+});
+
 // PUT /api/messages/:messageId — edit own message (caption may be emptied
 // only when the message carries an attachment)
 router.put("/:messageId", async (req, res) => {
@@ -281,14 +305,51 @@ router.delete("/:messageId", async (req, res) => {
   }
   const updated = await prisma.message.update({
     where: { id: messageId },
-    data: { isDeleted: true, content: "", updatedAt: new Date() },
+    data: { isDeleted: true, content: "", updatedAt: new Date(), pinnedAt: null, pinnedById: null },
     include: messageInclude,
   });
   // the bytes shouldn't outlive the message
   if (existing.attachment) removeUploadFile(existing.attachment.url);
   const payload = { id: updated.id, channelId: updated.channelId, message: updated };
   await deliverToChannel(getIo(req), updated.channelId, "message_deleted", payload);
+  // a deleted message can't stay in the pins panel — retell the count so
+  // the sidebar glyph and open panels agree
+  if (existing.pinnedAt) {
+    const pins = await prisma.message.count({ where: { channelId: existing.channelId, pinnedAt: { not: null } } });
+    await deliverToChannel(getIo(req), existing.channelId, "message:pin", {
+      channelId: existing.channelId,
+      messageId,
+      pinned: false,
+      message: updated,
+      pins,
+    });
+  }
   res.json({ message: updated });
+});
+
+// POST /api/messages/:messageId/pin — pin/unpin { pinned } (default true).
+// Every member gets the `message:pin` fan-out — carrying the new room pin
+// count — so bubble chips, the pins panel and the sidebar glyph all update
+// from one event without refetch races.
+router.post("/:messageId/pin", async (req, res) => {
+  const meId = req.user.id;
+  const { messageId } = req.params;
+  const pinned = req.body?.pinned !== false;
+  const message = await prisma.message.findUnique({
+    where: { id: messageId },
+    select: { id: true, channelId: true, isDeleted: true },
+  });
+  if (!message || message.isDeleted) return res.status(404).json({ error: "Message not found." });
+  if (!(await canPin(meId, message))) return res.status(403).json({ error: "You can't pin here." });
+  const updated = await prisma.message.update({
+    where: { id: messageId },
+    data: pinned ? { pinnedAt: new Date(), pinnedById: meId } : { pinnedAt: null, pinnedById: null },
+    include: messageInclude,
+  });
+  const pins = await prisma.message.count({ where: { channelId: message.channelId, pinnedAt: { not: null } } });
+  const payload = { channelId: message.channelId, messageId, pinned: !!updated.pinnedAt, message: updated, pins };
+  await deliverToChannel(getIo(req), message.channelId, "message:pin", payload);
+  res.json(payload);
 });
 
 // POST /api/messages/:messageId/report — flag someone else's message for

@@ -17,6 +17,7 @@ import {
   Moon,
   Sun,
   Ban,
+  Pin,
   Archive,
   ArchiveRestore,
   ArrowLeft,
@@ -568,6 +569,9 @@ export default function Sidebar({
                   >
                     {c.isGroup ? c.name : c.name}
                     {c.muted && <VolumeX size={13} className="ml-1 inline-block -mt-0.5 shrink-0 text-zinc-400" aria-label="Muted" />}
+                    {c.pins > 0 && (
+                      <Pin size={13} className="ml-1 inline-block -mt-0.5 shrink-0 text-indigo-400" aria-label="Has pinned messages" />
+                    )}
                   </span>
                   {c.lastMessage && (
                     <span

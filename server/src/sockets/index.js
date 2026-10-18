@@ -206,13 +206,25 @@ export function registerSocketHandlers(io) {
         if (!member) return;
         const updated = await prisma.message.update({
           where: { id: messageId },
-          data: { isDeleted: true, content: "", updatedAt: new Date() },
+          data: { isDeleted: true, content: "", updatedAt: new Date(), pinnedAt: null, pinnedById: null },
           include: messageInclude,
         });
         // the bytes shouldn't outlive the message
         if (existing.attachment) removeUploadFile(existing.attachment.url);
         const payload = { id: updated.id, channelId: updated.channelId, message: updated };
         await fanOutChannel(updated.channelId, "message_deleted", payload);
+        // retell the room's pin count when the deleted message was pinned —
+        // the pins panel and sidebar glyph must both drop it
+        if (existing.pinnedAt) {
+          const pins = await prisma.message.count({ where: { channelId: updated.channelId, pinnedAt: { not: null } } });
+          await fanOutChannel(updated.channelId, "message:pin", {
+            channelId: updated.channelId,
+            messageId,
+            pinned: false,
+            message: updated,
+            pins,
+          });
+        }
         if (typeof ack === "function") ack(payload);
       } catch (e) {
         console.error("delete_message failed", e);

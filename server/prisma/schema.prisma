@@ -24,6 +24,7 @@ model User {
   receipts     MessageReceipt[]
   memberships  ChannelMember[]
   mentions     Mention[]
+  pinnedMessages Message[]      @relation("MessagePins")
   blocking     UserBlock[]     @relation("blocker")
   blockedBy    UserBlock[]     @relation("blocked")
   reports      MessageReport[]
@@ -110,6 +111,13 @@ model Message {
 
   reports   MessageReport[]
   mentions  Mention[]
+
+  // pinned messages (info panel + sidebar glyph). Unpinning and deleting
+  // null these; deleting the PINNER's account keeps the pin, just the
+  // attribution (SetNull).
+  pinnedAt   DateTime?
+  pinnedById String?
+  pinner     User?     @relation("MessagePins", fields: [pinnedById], references: [id], onDelete: SetNull)
 
   @@index([channelId, createdAt])
 }

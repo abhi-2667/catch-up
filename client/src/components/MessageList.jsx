@@ -39,6 +39,8 @@ export default function MessageList({
   onQuote,
   onJumpToMessage,
   canModerate = false,
+  canPin = false,
+  onTogglePin,
   onReport,
 }) {
   const bottomRef = useRef(null);
@@ -251,6 +253,8 @@ export default function MessageList({
                 onQuote={onQuote}
                 onJumpToMessage={onJumpToMessage}
                 canModerate={canModerate}
+                canPin={canPin}
+                onTogglePin={onTogglePin}
                 onReport={onReport}
               />
             </div>

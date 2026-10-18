@@ -69,6 +69,8 @@ export const api = {
   deleteMessage: (messageId) => req(`/api/messages/${messageId}`, { method: "DELETE" }),
   toggleReaction: (messageId, emoji) => req(`/api/messages/${messageId}/reactions`, { method: "POST", body: { emoji } }),
   messageInfo: (messageId) => req(`/api/messages/info/${messageId}`),
+  channelPins: (channelId) => req(`/api/messages/${channelId}/pins`),
+  togglePin: (messageId, pinned) => req(`/api/messages/${messageId}/pin`, { method: "POST", body: { pinned } }),
   upload: async (file) => {
     const form = new FormData();
     form.append("file", file);

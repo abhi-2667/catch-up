@@ -6,6 +6,7 @@ import {
   Check,
   CheckCheck,
   Pencil,
+  Pin,
   Trash2,
   Loader2,
   RotateCcw,
@@ -135,6 +136,8 @@ export default function MessageBubble({
   onQuote,
   onJumpToMessage,
   canModerate = false,
+  canPin = false,
+  onTogglePin,
   onReport,
 }) {
   const [editing, setEditing] = useState(false);
@@ -383,6 +386,19 @@ export default function MessageBubble({
           </div>
         )}
 
+        {msg.pinnedAt && (
+          <div
+            className={`mt-1 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+              mine
+                ? "bg-white/20 text-white"
+                : "bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300"
+            }`}
+            title="Pinned to this conversation"
+          >
+            <Pin size={10} /> Pinned
+          </div>
+        )}
+
         <div className={`mt-1 flex items-center gap-1.5 text-[11px] ${mine ? "justify-end text-indigo-100" : "text-zinc-400"}`}>
           <span className="tabular-nums">{formatTime(msg.createdAt)}</span>
           {msg.isEdited && <span className="italic opacity-80">edited</span>}
@@ -485,6 +501,20 @@ export default function MessageBubble({
                 className="rounded-lg p-2 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
               >
                 <Copy size={16} />
+              </button>
+            )}
+            {canPin && (
+              <button
+                title={msg.pinnedAt ? "Unpin" : "Pin for everyone"}
+                aria-label={msg.pinnedAt ? "Unpin message" : "Pin message"}
+                onClick={() => onTogglePin?.(msg.id, !msg.pinnedAt)}
+                className={`rounded-lg p-2 transition ${
+                  msg.pinnedAt
+                    ? "bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300"
+                    : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                }`}
+              >
+                <Pin size={16} />
               </button>
             )}
             {!mine && onReport && (
@@ -607,6 +637,17 @@ export default function MessageBubble({
                       className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-sm text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
                     >
                       <Copy size={16} /> Copy
+                    </button>
+                  )}
+                  {canPin && (
+                    <button
+                      onClick={() => {
+                        onTogglePin?.(msg.id, !msg.pinnedAt);
+                        setActionsOpen(false);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-sm text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                    >
+                      <Pin size={16} /> {msg.pinnedAt ? "Unpin" : "Pin"}
                     </button>
                   )}
                   {mine && (

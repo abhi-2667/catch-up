@@ -30,6 +30,7 @@ function channelDTO(c, meId) {
     archived: mine?.archived ?? false,
     imageUrl: c.imageUrl ?? null,
     mentions: 0, // unread "mentions you" count — filled in by the list route
+    pins: 0, // pinned-message count — filled in by the list route
     createdAt: c.createdAt,
     peer,
     members: c.members.map((m) => ({ ...m.user, role: m.role })),
@@ -63,7 +64,7 @@ router.get("/", async (req, res) => {
   // Batched into 2 queries total (was 2 per channel — an N+1).
   const ids = channels.map((c) => c.id);
   const notReadByMe = { channelId: { in: ids }, senderId: { not: meId }, receipts: { none: { userId: meId } } };
-  const [countRows, oldestRows, mentionRows] = await Promise.all([
+  const [countRows, oldestRows, mentionRows, pinRows] = await Promise.all([
     prisma.message.groupBy({
       by: ["channelId"],
       where: notReadByMe,
@@ -82,10 +83,17 @@ router.get("/", async (req, res) => {
       },
       select: { message: { select: { channelId: true } } },
     }),
+    // rooms with pinned messages get a glyph in the sidebar
+    prisma.message.groupBy({
+      by: ["channelId"],
+      where: { channelId: { in: ids }, pinnedAt: { not: null } },
+      _count: { _all: true },
+    }),
   ]);
   const unreadBy = new Map(countRows.map((r) => [r.channelId, r._count._all]));
   const mentionBy = new Map();
   for (const r of mentionRows) mentionBy.set(r.message.channelId, (mentionBy.get(r.message.channelId) ?? 0) + 1);
+  const pinsBy = new Map(pinRows.map((r) => [r.channelId, r._count._all]));
   const firstBy = new Map();
   for (const m of oldestRows) if (!firstBy.has(m.channelId)) firstBy.set(m.channelId, m.id);
   const withUnread = channels.map((c) => {
@@ -94,6 +102,7 @@ router.get("/", async (req, res) => {
       ...channelDTO(c, meId),
       unread,
       mentions: mentionBy.get(c.id) ?? 0,
+      pins: pinsBy.get(c.id) ?? 0,
       firstUnreadId: unread > 0 ? firstBy.get(c.id) ?? null : null,
     };
   });
