@@ -12,6 +12,27 @@ const messageInclude = {
   attachment: true,
 };
 
+// per-user send flood guard: bursts are fine, sustained flooding isn't.
+// (the REST rate limiter can't see socket traffic, so this is its twin)
+const SEND_WINDOW_MS = 5_000;
+const SEND_MAX = 20;
+const sendBuckets = new Map(); // userId -> [timestamps]
+function tooManySends(userId) {
+  const now = Date.now();
+  if (sendBuckets.size > 5000) {
+    // sweep entries for users gone quiet (any user not in the map is re-added on use)
+    for (const [k, v] of sendBuckets) {
+      if (!v.length || now - v[v.length - 1] > SEND_WINDOW_MS * 10) sendBuckets.delete(k);
+    }
+  }
+  const arr = (sendBuckets.get(userId) ?? []).filter((t) => now - t < SEND_WINDOW_MS);
+  arr.push(now);
+  const over = arr.length > SEND_MAX;
+  // keep only the newest stamps when over — bounded memory, still flagged
+  sendBuckets.set(userId, over ? arr.slice(-SEND_MAX) : arr);
+  return over;
+}
+
 export function registerSocketHandlers(io) {
   io.use(async (socket, next) => {
     try {
@@ -50,6 +71,7 @@ export function registerSocketHandlers(io) {
         if (typeof ack === "function") ack({ error });
       };
       try {
+        if (tooManySends(userId)) return fail("You're sending too fast — slow down.");
         const text = (content ?? "").trim();
         const attRow = toAttachmentRow(attachment);
         if (!channelId || (!text && !attRow)) return fail("Empty message.");

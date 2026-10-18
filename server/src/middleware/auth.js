@@ -1,6 +1,15 @@
 import jwt from "jsonwebtoken";
 
-const JWT_SECRET = process.env.JWT_SECRET || "dev-super-secret-change-me-in-prod";
+// No hardcoded fallback — a default secret shipped in source lets anyone
+// forge valid tokens. Refuse to boot without one (see .env.example).
+const JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET) {
+  console.error(
+    'FATAL: JWT_SECRET is not set. Add it to server/.env — generate one with:\n' +
+      '  node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'hex\'))"'
+  );
+  process.exit(1);
+}
 
 export function signToken(user) {
   return jwt.sign({ id: user.id, username: user.username }, JWT_SECRET, {

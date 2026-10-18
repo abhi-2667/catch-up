@@ -2,8 +2,11 @@ import "dotenv/config";
 import express from "express";
 import http from "http";
 import cors from "cors";
+import helmet from "helmet";
+import { rateLimit } from "express-rate-limit";
 import { Server } from "socket.io";
 import { prisma } from "./prisma.js";
+import { verifyToken } from "./middleware/auth.js";
 import authRoutes from "./routes/auth.js";
 import channelRoutes from "./routes/channels.js";
 import messageRoutes from "./routes/messages.js";
@@ -16,16 +19,53 @@ const PORT = Number(process.env.PORT) || 5000;
 const CLIENT_URL = process.env.CLIENT_URL || "http://localhost:5173";
 
 const app = express();
+
+// security headers. CORP must allow cross-origin: the Vite dev server
+// (:5173) loads /uploads images from :5000, and helmet's default
+// "same-origin" policy would block them.
+app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
 app.use(cors({ origin: CLIENT_URL, credentials: true }));
 app.use(express.json({ limit: "1mb" }));
+
+// brute-force / spam guards (per-IP; generous enough for real use)
+const authLimiter = rateLimit({
+  windowMs: 60_000,
+  limit: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many attempts — try again in a minute." },
+});
+const apiLimiter = rateLimit({
+  windowMs: 60_000,
+  limit: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many requests — slow down." },
+});
+app.use("/api/", apiLimiter);
+app.use("/api/auth/login", authLimiter);
+app.use("/api/auth/signup", authLimiter);
 
 app.get("/api/health", (_req, res) => res.json({ ok: true, time: new Date().toISOString() }));
 app.use("/api/auth", authRoutes);
 app.use("/api/channels", channelRoutes);
 app.use("/api/messages", messageRoutes);
 app.use("/api/uploads", uploadRoutes);
-// user-uploaded files (randomized names, allowlisted types — see uploads.js)
-app.use("/uploads", express.static(UPLOAD_DIR, { maxAge: "7d", dotfiles: "ignore" }));
+// user-uploaded files are private: only a logged-in user may fetch them.
+// <img>/<a> tags can't send headers, so the client appends the JWT as a
+// short-lived-ish `?t=` query param (see api.assetUrl in the client).
+function uploadsAuth(req, res, next) {
+  const header = req.headers.authorization || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7) : req.query.t;
+  if (!token) return res.status(401).json({ error: "Missing token" });
+  try {
+    req.user = verifyToken(token);
+    next();
+  } catch {
+    return res.status(401).json({ error: "Invalid token" });
+  }
+}
+app.use("/uploads", uploadsAuth, express.static(UPLOAD_DIR, { maxAge: "7d", dotfiles: "ignore" }));
 
 // every group needs at least one admin: promote the longest-standing
 // account where none exists yet (covers groups created before roles)

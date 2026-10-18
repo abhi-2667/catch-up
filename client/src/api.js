@@ -21,6 +21,14 @@ async function req(path, { method = "GET", body } = {}) {
 }
 
 export const api = {
+  // /uploads requires auth; <img>/<a> tags can't send headers, so asset
+  // URLs get the JWT appended as a ?t= query param (server verifies it)
+  assetUrl: (url) => {
+    if (!url || typeof url !== "string" || !url.startsWith("/uploads/")) return url;
+    const t = tokenGetter();
+    if (!t) return url;
+    return `${url}${url.includes("?") ? "&" : "?"}t=${encodeURIComponent(t)}`;
+  },
   signup: (p) => req("/api/auth/signup", { method: "POST", body: p }),
   login: (p) => req("/api/auth/login", { method: "POST", body: p }),
   me: () => req("/api/auth/me"),

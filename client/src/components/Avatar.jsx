@@ -1,3 +1,5 @@
+import { api } from "../api.js";
+
 // Shared avatar: photo when set, colored-initials fallback. Presence dot optional.
 export function initialsOf(name) {
   return (name || "?")
@@ -42,7 +44,7 @@ export default function Avatar({ user, online, size = 40 }) {
     >
       {user?.avatarUrl ? (
         <img
-          src={user.avatarUrl}
+          src={api.assetUrl(user.avatarUrl)}
           alt={name}
           loading="lazy"
           draggable={false}
