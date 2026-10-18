@@ -33,6 +33,8 @@ export default function MessageList({
   onToggleReaction,
   onRetry,
   onDiscard,
+  onOpenImage,
+  onOpenProfile,
 }) {
   const bottomRef = useRef(null);
   const scrollRef = useRef(null);
@@ -238,6 +240,8 @@ export default function MessageList({
                 onToggleReaction={onToggleReaction}
                 onRetry={onRetry}
                 onDiscard={onDiscard}
+                onOpenImage={onOpenImage}
+                onOpenProfile={onOpenProfile}
               />
             </div>
           );

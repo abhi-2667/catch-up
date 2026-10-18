@@ -7,6 +7,8 @@ import { emitAck } from "./emitAck.js";
 import AuthPage from "./components/AuthPage.jsx";
 import Sidebar from "./components/Sidebar.jsx";
 import ChatView from "./components/ChatView.jsx";
+import Lightbox from "./components/Lightbox.jsx";
+import UserProfileCard from "./components/UserProfileCard.jsx";
 import Toaster from "./components/Toaster.jsx";
 import { toast } from "./lib/toast.js";
 import { playReceive, playSend } from "./lib/sound.js";
@@ -60,6 +62,19 @@ function Shell() {
   const [unreadAnchor, setUnreadAnchor] = useState(null);
   const channelsRef = useRef([]);
   channelsRef.current = channels;
+  // full-screen image preview + user profile card
+  const [lightbox, setLightbox] = useState(null);
+  const [profileUser, setProfileUser] = useState(null);
+  const openLightbox = useCallback((att) => setLightbox(att), []);
+  const openProfile = useCallback(
+    (sender) => {
+      if (!sender?.id) return;
+      // enrich with presence/relationship from the users list when available
+      const full = users.find((u) => u.id === sender.id);
+      setProfileUser({ ...sender, ...full });
+    },
+    [users]
+  );
 
   const refreshChannels = useCallback(async () => {
     try {
@@ -732,6 +747,8 @@ function Shell() {
           jumpId={jumpId}
           onJumpToMessage={jumpToMessage}
           unreadAnchor={unreadAnchor && unreadAnchor.channelId === activeId ? unreadAnchor : null}
+          onOpenImage={openLightbox}
+          onOpenProfile={openProfile}
           meId={user.id}
           socket={socket}
           typingUsers={typingUsers}
@@ -755,6 +772,19 @@ function Shell() {
           onDismissAdmin={handleDismissAdmin}
         />
       </div>
+      {lightbox && <Lightbox att={lightbox} onClose={() => setLightbox(null)} />}
+      {profileUser && (
+        <UserProfileCard
+          user={profileUser}
+          meId={user.id}
+          sharedChannels={channels.filter((c) => c.members?.some((m) => m.id === profileUser.id))}
+          onClose={() => setProfileUser(null)}
+          onMessage={(peerId) => {
+            setProfileUser(null);
+            handleNewDM(peerId);
+          }}
+        />
+      )}
       <Toaster />
     </div>
   );

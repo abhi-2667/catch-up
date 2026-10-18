@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
+import EmojiPicker from "emoji-picker-react";
 import {
   Check,
   CheckCheck,
@@ -12,6 +13,7 @@ import {
   X,
   MoreHorizontal,
   Copy,
+  SmilePlus,
 } from "lucide-react";
 import { formatBytes } from "./MessageInput.jsx";
 import { api } from "../api.js";
@@ -124,10 +126,13 @@ export default function MessageBubble({
   onToggleReaction,
   onRetry,
   onDiscard,
+  onOpenImage,
+  onOpenProfile,
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(msg.content);
   const [actionsOpen, setActionsOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [info, setInfo] = useState(null);
   const [infoLoading, setInfoLoading] = useState(false);
@@ -180,23 +185,35 @@ export default function MessageBubble({
         } ${msg.pending ? "opacity-75" : ""} ${msg.failed ? "border-red-300" : ""}`}
       >
         {!mine && showSender && !grouped && (
-          <p className={`mb-0.5 text-xs font-semibold ${nameColor(senderName)}`}>{senderName}</p>
+          <button
+            type="button"
+            onClick={() => onOpenProfile?.(msg.sender)}
+            title={`View ${senderName}'s profile`}
+            className={`mb-0.5 text-left text-xs font-semibold hover:underline ${nameColor(senderName)}`}
+          >
+            {senderName}
+          </button>
         )}
 
         {att && (
           <div className="mb-1.5 overflow-hidden rounded-xl">
             {attIsImg ? (
-              <a href={att.url} target="_blank" rel="noreferrer" title={att.name}>
+              <button
+                type="button"
+                onClick={() => onOpenImage?.(att)}
+                title={`${att.name} — click to enlarge`}
+                className="block w-full cursor-zoom-in"
+              >
                 <img
-                  src={att.url}
+                  src={api.assetUrl(att.url)}
                   alt={att.name}
                   loading="lazy"
                   className="mx-auto max-h-72 w-auto max-w-full object-cover transition hover:brightness-[0.97]"
                 />
-              </a>
+              </button>
             ) : (
               <a
-                href={att.url}
+                href={api.assetUrl(att.url)}
                 download={att.name}
                 target="_blank"
                 rel="noreferrer"
@@ -356,6 +373,38 @@ export default function MessageBubble({
                 {e}
               </button>
             ))}
+            <button
+              title="More reactions"
+              aria-label="More reactions"
+              aria-expanded={pickerOpen}
+              onClick={() => setPickerOpen((o) => !o)}
+              className={`rounded-lg p-2 transition ${
+                pickerOpen
+                  ? "bg-zinc-100 text-zinc-800 dark:bg-zinc-700 dark:text-zinc-100"
+                  : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+              }`}
+            >
+              <SmilePlus size={16} />
+            </button>
+            {pickerOpen && (
+              <>
+                <div className="fixed inset-0 z-0" onClick={() => setPickerOpen(false)} />
+                <div className="absolute left-0 top-full z-10 mt-1.5 overflow-hidden rounded-2xl shadow-pop animate-pop-in">
+                  <EmojiPicker
+                    theme={document.documentElement.classList.contains("dark") ? "dark" : "light"}
+                    width={300}
+                    height={370}
+                    lazyLoadEmojis
+                    skinTonesDisabled
+                    previewConfig={{ showPreview: false }}
+                    onEmojiClick={(e) => {
+                      onToggleReaction?.(msg.id, e.emoji);
+                      setPickerOpen(false);
+                    }}
+                  />
+                </div>
+              </>
+            )}
             {msg.content && (
               <button
                 title="Copy text"
@@ -430,6 +479,32 @@ export default function MessageBubble({
                       </button>
                     ))}
                   </div>
+                  <button
+                    onClick={() => setPickerOpen((o) => !o)}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-sm text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                  >
+                    <SmilePlus size={16} /> More reactions
+                  </button>
+                  {pickerOpen && (
+                    <>
+                      <div className="fixed inset-0 z-0" onClick={() => setPickerOpen(false)} />
+                      <div className="absolute bottom-7 right-0 z-10 overflow-hidden rounded-2xl shadow-pop animate-pop-in">
+                        <EmojiPicker
+                          theme={document.documentElement.classList.contains("dark") ? "dark" : "light"}
+                          width={300}
+                          height={370}
+                          lazyLoadEmojis
+                          skinTonesDisabled
+                          previewConfig={{ showPreview: false }}
+                          onEmojiClick={(e) => {
+                            onToggleReaction?.(msg.id, e.emoji);
+                            setPickerOpen(false);
+                            setActionsOpen(false);
+                          }}
+                        />
+                      </div>
+                    </>
+                  )}
                   {msg.content && (
                     <button
                       onClick={() => {

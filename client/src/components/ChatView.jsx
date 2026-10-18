@@ -44,6 +44,8 @@ export default function ChatView({
   onFailed,
   onRetry,
   onDiscard,
+  onOpenImage,
+  onOpenProfile,
   users = [],
   onRename,
   onAddMembers,
@@ -369,6 +371,8 @@ export default function ChatView({
             onToggleReaction={onToggleReaction}
             onRetry={onRetry}
             onDiscard={onDiscard}
+            onOpenImage={onOpenImage}
+            onOpenProfile={onOpenProfile}
           />
           <ReadFooter messages={messages} meId={meId} />
         </div>

@@ -474,7 +474,7 @@ export default function Sidebar({
                   <Hash size={20} />
                 </span>
               ) : (
-                <Avatar user={c.peer ?? { username: c.name }} online={isOnline(c)} size={44} square={15} />
+                <Avatar user={c.peer ?? { username: c.name }} online={isOnline(c)} size={44} />
               )}
               <span className="min-w-0 flex-1">
                 <span className="flex items-baseline justify-between gap-2">
@@ -624,7 +624,7 @@ export default function Sidebar({
                       }}
                       className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-white hover:shadow-bubble dark:hover:bg-zinc-800"
                     >
-                      <Avatar user={u} online={online} size={34} square={11} />
+                      <Avatar user={u} online={online} size={34} />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-[13px] font-medium text-zinc-900 dark:text-zinc-100">{u.username}</span>
                         <span className="block truncate text-[11px] text-zinc-400 dark:text-zinc-500">{u.email}</span>
