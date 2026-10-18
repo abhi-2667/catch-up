@@ -305,7 +305,7 @@ export default function Sidebar({
           title="My profile"
           className="rounded-2xl transition hover:opacity-90 active:scale-95"
         >
-          <Avatar user={user} online={connected} size={40} />
+          <Avatar user={user} size={40} />
         </button>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
