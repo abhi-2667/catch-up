@@ -154,6 +154,11 @@ function Shell() {
     return () => socket.emit("leave_room", activeId);
   }, [socket, activeId]);
 
+  // navigate to a conversation (null → home). Declared up here because the
+  // socket-wiring effect below lists it in its dependency array, which is
+  // evaluated during render — a later `const` would hit the temporal dead zone.
+  const selectChannel = useCallback((id) => navigate(id ? `/c/${id}` : "/"), [navigate]);
+
   // socket event wiring
   useEffect(() => {
     if (!socket) return;
@@ -427,8 +432,6 @@ function Shell() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-
-  const selectChannel = useCallback((id) => navigate(id ? `/c/${id}` : "/"), [navigate]);
 
   // ---- history paging: fetch the page older than the first loaded message ----
   const loadOlder = useCallback(async (channelId, before, beforeId) => {
