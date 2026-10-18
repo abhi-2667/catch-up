@@ -9,6 +9,7 @@ import AuthPage from "./components/AuthPage.jsx";
 import Sidebar from "./components/Sidebar.jsx";
 import ChatView from "./components/ChatView.jsx";
 import Lightbox from "./components/Lightbox.jsx";
+import CommandPalette from "./components/CommandPalette.jsx";
 import UserProfileCard from "./components/UserProfileCard.jsx";
 import Toaster from "./components/Toaster.jsx";
 import { toast } from "./lib/toast.js";
@@ -71,6 +72,8 @@ function Shell() {
   const [profileUser, setProfileUser] = useState(null);
   // users I've blocked (from GET /api/users/blocks — blocking only)
   const [blockedUsers, setBlockedUsers] = useState([]);
+  // Cmd/Ctrl+K command palette
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const openLightbox = useCallback((att) => setLightbox(att), []);
   const openProfile = useCallback(
     (sender) => {
@@ -412,6 +415,18 @@ function Shell() {
     else navigate("/", { replace: true }); // not one of our conversations
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, channelsLoaded, urlChannelId]);
+
+  // Cmd/Ctrl+K toggles the command palette from anywhere
+  useEffect(() => {
+    function onKey(e) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((o) => !o);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const selectChannel = useCallback((id) => navigate(id ? `/c/${id}` : "/"), [navigate]);
 
@@ -871,6 +886,7 @@ function Shell() {
           onUnblock={(peerId) => handleToggleBlock(peerId, false)}
           onToggleArchive={handleToggleArchive}
           onDeleteChannel={handleDeleteChannel}
+          onOpenPalette={() => setPaletteOpen(true)}
           users={users}
           presence={presence}
           connected={connected}
@@ -919,6 +935,17 @@ function Shell() {
         />
       </div>
       {lightbox && <Lightbox att={lightbox} onClose={() => setLightbox(null)} />}
+      {user && (
+        <CommandPalette
+          open={paletteOpen}
+          onClose={() => setPaletteOpen(false)}
+          channels={channels}
+          users={users}
+          onJump={selectChannel}
+          onNewDM={handleNewDM}
+          onMarkAllRead={handleMarkAllRead}
+        />
+      )}
       {profileUser && (
         <UserProfileCard
           user={profileUser}

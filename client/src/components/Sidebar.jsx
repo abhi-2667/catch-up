@@ -68,6 +68,7 @@ export default function Sidebar({
   onUnblock,
   onToggleArchive,
   onDeleteChannel,
+  onOpenPalette,
   users,
   presence,
   connected,
@@ -97,6 +98,14 @@ export default function Sidebar({
     setDarkUI(next);
     setTheme(next);
   }
+  // the command palette can flip the theme too — stay in sync
+  useEffect(() => {
+    function onTheme() {
+      setDarkUI(isDark());
+    }
+    window.addEventListener("hearth:theme", onTheme);
+    return () => window.removeEventListener("hearth:theme", onTheme);
+  }, []);
   const [notify, setNotify] = useState(() => {
     try {
       return localStorage.getItem("hearth.notify") === "1";
@@ -402,6 +411,16 @@ export default function Sidebar({
               className="rounded-md p-1 text-zinc-400 hover:bg-zinc-200/60 hover:text-zinc-700 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
             >
               <X size={16} />
+            </button>
+          )}
+          {!query && onOpenPalette && (
+            <button
+              onClick={onOpenPalette}
+              title="Command palette (Ctrl/⌘ + K)"
+              aria-label="Open command palette"
+              className="shrink-0 rounded-md bg-zinc-100 px-1.5 py-0.5 text-[10px] font-semibold text-zinc-400 transition hover:text-zinc-600 dark:bg-zinc-800 dark:hover:text-zinc-300"
+            >
+              ⌘K
             </button>
           )}
         </div>
