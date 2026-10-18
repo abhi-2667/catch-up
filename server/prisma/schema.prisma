@@ -1,0 +1,111 @@
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model User {
+  id           String          @id @default(uuid())
+  username     String          @unique
+  email        String          @unique
+  passwordHash String
+  status       String          @default("OFFLINE")
+  avatarUrl    String?
+  lastSeen     DateTime        @default(now())
+  createdAt    DateTime        @default(now())
+
+  messages     Message[]
+  reactions    Reaction[]
+  receipts     MessageReceipt[]
+  memberships  ChannelMember[]
+}
+
+model Channel {
+  id        String          @id @default(uuid())
+  name      String?
+  isGroup   Boolean         @default(false)
+  // when true, only admins can add members (default: everyone can)
+  onlyAdminsCanAdd Boolean    @default(false)
+  createdAt DateTime        @default(now())
+
+  members   ChannelMember[]
+  messages  Message[]
+}
+
+model ChannelMember {
+  id        String  @id @default(uuid())
+  userId    String
+  channelId String
+  role      String  @default("MEMBER") // ADMIN or MEMBER (groups; DMs ignore)
+  createdAt DateTime @default(now())
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  channel   Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, channelId])
+}
+
+model Message {
+  id        String   @id @default(uuid())
+  content   String
+  senderId  String
+  channelId String
+  isRead    Boolean  @default(false)
+  readAt    DateTime?
+  isEdited  Boolean  @default(false)
+  isDeleted Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now())
+
+  sender  User    @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  channel Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  reactions Reaction[]
+  attachment Attachment?
+  receipts MessageReceipt[]
+
+  @@index([channelId, createdAt])
+}
+
+model Reaction {
+  id        String   @id @default(uuid())
+  messageId String
+  userId    String
+  emoji     String
+  createdAt DateTime @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId, emoji])
+  @@index([messageId])
+}
+
+model Attachment {
+  id        String   @id @default(uuid())
+  messageId String   @unique
+  url       String
+  name      String
+  mimeType  String
+  size      Int
+  createdAt DateTime @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+}
+
+// Per-user read state (WhatsApp-style): a message counts as Seen for its
+// sender only when EVERY other member has a receipt — not when one person
+// opens the group. Message.isRead is maintained as that all-read flag.
+model MessageReceipt {
+  id        String   @id @default(uuid())
+  messageId String
+  userId    String
+  readAt    DateTime @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId])
+  @@index([messageId])
+}

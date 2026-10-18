@@ -1,0 +1,26 @@
+# dependencies
+node_modules/
+
+# build output
+dist/
+client/dist/
+
+# environment & secrets
+.env
+.env.*
+!.env.example
+
+# database (SQLite dev db + journal/WAL files)
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# user-uploaded files (personal data, never commit)
+server/uploads/*
+!server/uploads/.gitkeep
+
+# misc
+.DS_Store
+Thumbs.db
+*.log
