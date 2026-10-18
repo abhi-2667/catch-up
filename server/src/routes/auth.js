@@ -7,7 +7,7 @@ import { resolveUploadUrl } from "../uploads.js";
 
 const router = Router();
 
-const publicUser = { id: true, username: true, email: true, status: true, lastSeen: true, avatarUrl: true };
+const publicUser = { id: true, username: true, email: true, status: true, lastSeen: true, avatarUrl: true, isAdmin: true };
 
 router.post("/signup", async (req, res) => {
   try {
@@ -62,7 +62,7 @@ router.post("/login", async (req, res) => {
     const token = signToken({ id: user.id, username: user.username });
     res.json({
       token,
-      user: { id: user.id, username: user.username, email: user.email, status: user.status, lastSeen: user.lastSeen, avatarUrl: user.avatarUrl ?? null },
+      user: { id: user.id, username: user.username, email: user.email, status: user.status, lastSeen: user.lastSeen, avatarUrl: user.avatarUrl ?? null, isAdmin: !!user.isAdmin },
     });
   } catch (e) {
     console.error(e);
@@ -100,10 +100,18 @@ router.patch("/me", authMiddleware, async (req, res) => {
   res.json({ user });
 });
 
-// Directory of users (for starting DMs) — excludes self, includes presence
+// Directory of users (for starting DMs) — excludes self, includes presence.
+// Blocked pairs (either direction) are invisible here; createDM enforces
+// the same rule server-side.
 router.get("/users", authMiddleware, async (req, res) => {
+  const blocks = await prisma.userBlock.findMany({
+    where: { OR: [{ blockerId: req.user.id }, { blockedId: req.user.id }] },
+    select: { blockerId: true, blockedId: true },
+  });
+  const hidden = new Set();
+  for (const b of blocks) hidden.add(b.blockerId === req.user.id ? b.blockedId : b.blockerId);
   const users = await prisma.user.findMany({
-    where: { id: { not: req.user.id } },
+    where: { id: { not: req.user.id, notIn: [...hidden] } },
     select: publicUser,
     orderBy: { username: "asc" },
   });

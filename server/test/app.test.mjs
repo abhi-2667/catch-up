@@ -13,6 +13,8 @@ import { prisma } from "../src/prisma.js";
 import authRoutes from "../src/routes/auth.js";
 import channelRoutes from "../src/routes/channels.js";
 import messageRoutes from "../src/routes/messages.js";
+import userBlockRoutes from "../src/routes/blocks.js";
+import adminRoutes from "../src/routes/admin.js";
 import { registerSocketHandlers } from "../src/sockets/index.js";
 
 const require = createRequire(import.meta.url);
@@ -71,6 +73,8 @@ before(async () => {
   app.use("/api/auth", authRoutes);
   app.use("/api/channels", channelRoutes);
   app.use("/api/messages", messageRoutes);
+  app.use("/api/users", userBlockRoutes);
+  app.use("/api/admin", adminRoutes);
   server = http.createServer(app);
   io = new Server(server, { cors: { origin: "*" } });
   registerSocketHandlers(io);
@@ -279,4 +283,110 @@ test("quote-reply: same-channel enforced, stub survives deletion", async () => {
   assert.equal(messages.find((m) => m.id === reply.id)?.replyTo?.isDeleted, true);
   s.close();
   assert.ok(userA.id);
+});
+
+test("moderation: group admins can delete members' messages, members can't", async () => {
+  const { token: tokA, user: userA } = await signup(`t_mod_${stamp()}`);
+  const { token: tokB, user: userB } = await signup(`t_modb_${stamp()}`);
+  const { token: tokC, user: userC } = await signup(`t_modc_${stamp()}`);
+  // A creates the group → A is the group admin
+  const { channel } = await api("/api/channels/group", {
+    method: "POST",
+    body: { name: `g_${stamp()}`, memberIds: [userB.id, userC.id] },
+    token: tokA,
+  });
+  const sB = await connect(tokB);
+  const msg = await emitAck(sB, "send_message", { channelId: channel.id, content: "rule-breaking", clientId: "m1" });
+  // plain member C cannot delete it
+  await assert.rejects(api(`/api/messages/${msg.id}`, { method: "DELETE", token: tokC }), /403/);
+  // group admin A can
+  const del = await api(`/api/messages/${msg.id}`, { method: "DELETE", token: tokA });
+  assert.equal(del.message.isDeleted, true, "group admin's moderation delete lands");
+  sB.close();
+  assert.ok(userA.id);
+});
+
+test("blocks: neither side can DM across a block; directories hide each other", async () => {
+  const { token: tokA, user: userA } = await signup(`t_blk_${stamp()}`);
+  const { token: tokB, user: userB } = await signup(`t_blkb_${stamp()}`);
+  // sanity: DM works before the block
+  await api("/api/channels/dm", { method: "POST", body: { userId: userB.id }, token: tokA });
+  await api(`/api/users/${userB.id}/block`, { method: "PUT", token: tokA });
+  await assert.rejects(api("/api/channels/dm", { method: "POST", body: { userId: userB.id }, token: tokA }), /blocked/i);
+  await assert.rejects(
+    api("/api/channels/dm", { method: "POST", body: { userId: userA.id }, token: tokB }),
+    /can't start/i
+  );
+  const dirA = await api("/api/auth/users", { token: tokA });
+  const dirB = await api("/api/auth/users", { token: tokB });
+  assert.equal(dirA.users.some((u) => u.id === userB.id), false, "blocker hides blocked from directory");
+  assert.equal(dirB.users.some((u) => u.id === userA.id), false, "blocked hides blocker from directory");
+  const { blocking } = await api("/api/users/blocks", { token: tokA });
+  assert.equal(blocking.some((u) => u.id === userB.id), true);
+  // unblock restores DMs
+  await api(`/api/users/${userB.id}/block`, { method: "DELETE", token: tokA });
+  await api("/api/channels/dm", { method: "POST", body: { userId: userA.id }, token: tokB });
+  assert.ok(userA.id && userB.id);
+});
+
+test("reports: filed once, visible to group admins, dismissible", async () => {
+  const { token: tokA, user: userA } = await signup(`t_rep_${stamp()}`);
+  const { token: tokB, user: userB } = await signup(`t_repb_${stamp()}`);
+  const { token: tokC, user: userC } = await signup(`t_repc_${stamp()}`);
+  const { channel } = await api("/api/channels/group", {
+    method: "POST",
+    body: { name: `g_${stamp()}`, memberIds: [userB.id, userC.id] },
+    token: tokA,
+  });
+  const sB = await connect(tokB);
+  const msg = await emitAck(sB, "send_message", { channelId: channel.id, content: "spam link", clientId: "r1" });
+  // reporting your own message is refused
+  await assert.rejects(api(`/api/messages/${msg.id}/report`, { method: "POST", token: tokB }), /400/);
+  const filed = await api(`/api/messages/${msg.id}/report`, { method: "POST", token: tokC });
+  assert.ok(filed.report?.id, "report is filed");
+  const again = await api(`/api/messages/${msg.id}/report`, { method: "POST", token: tokC });
+  assert.equal(again.already, true, "re-reporting is a no-op, not an error");
+  // plain member B can't see the panel; group admin A can
+  await assert.rejects(api(`/api/channels/${channel.id}/reports`, { token: tokB }), /403/);
+  const open = await api(`/api/channels/${channel.id}/reports`, { token: tokA });
+  assert.equal(open.reports.length, 1);
+  assert.equal(open.reports[0].message.content, "spam link");
+  assert.equal(open.reports[0].reporter.id, userC.id, "reporter is tracked");
+  // member can't dismiss; admin can
+  await assert.rejects(
+    api(`/api/channels/${channel.id}/reports/${open.reports[0].id}/dismiss`, { method: "POST", token: tokC }),
+    /403/
+  );
+  await api(`/api/channels/${channel.id}/reports/${open.reports[0].id}/dismiss`, { method: "POST", token: tokA });
+  const after = await api(`/api/channels/${channel.id}/reports`, { token: tokA });
+  assert.equal(after.reports.length, 0, "dismissed reports leave the open list");
+  sB.close();
+  assert.ok(userA.id && userB.id && userC.id);
+});
+
+test("server admin: sees all reports and can delete any message", async () => {
+  const { token: tokA, user: userA } = await signup(`t_srv_${stamp()}`);
+  const { token: tokB, user: userB } = await signup(`t_srvb_${stamp()}`);
+  // promote A to server admin directly (boot does this for the first user)
+  await prisma.user.update({ where: { id: userA.id }, data: { isAdmin: true } });
+  const { channel } = await api("/api/channels/dm", { method: "POST", body: { userId: userB.id }, token: tokA });
+  const sB = await connect(tokB);
+  const msg = await emitAck(sB, "send_message", { channelId: channel.id, content: "dm spam", clientId: "s1" });
+  // B reports A's... report B's own? A can't report own; B reports nothing of A's — A sends one too
+  const msgA = await emitAck(
+    await connect(tokA),
+    "send_message",
+    { channelId: channel.id, content: "hi", clientId: "s2" }
+  );
+  await api(`/api/messages/${msgA.id}/report`, { method: "POST", token: tokB });
+  // server admin sees the DM report (DMs have no group admins)
+  const all = await api("/api/admin/reports", { token: tokA });
+  assert.equal(all.reports.some((r) => r.message.id === msgA.id), true);
+  // and can delete B's message in a DM A is part of (A is a member + admin)
+  const del = await api(`/api/messages/${msg.id}`, { method: "DELETE", token: tokA });
+  assert.equal(del.message.isDeleted, true);
+  // a non-admin gets nothing
+  await assert.rejects(api("/api/admin/reports", { token: tokB }), /403/);
+  sB.close();
+  assert.ok(userA.id && userB.id);
 });

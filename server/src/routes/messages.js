@@ -40,6 +40,20 @@ async function ensureMember(userId, channelId) {
   return !!m;
 }
 
+// Moderation rights over someone else's message: server admins anywhere,
+// group admins inside their own groups (membership role implies membership).
+async function canModerate(meId, message) {
+  const me = await prisma.user.findUnique({ where: { id: meId }, select: { isAdmin: true } });
+  if (me?.isAdmin) return true;
+  const ch = await prisma.channel.findUnique({ where: { id: message.channelId }, select: { isGroup: true } });
+  if (!ch?.isGroup) return false;
+  const mine = await prisma.channelMember.findUnique({
+    where: { userId_channelId: { userId: meId, channelId: message.channelId } },
+    select: { role: true },
+  });
+  return mine?.role === "ADMIN";
+}
+
 // GET /api/messages/info/:messageId — WhatsApp-style message info:
 // who has read it vs who it is only delivered to. (Defined before
 // /:channelId so "info" isn't mistaken for a channel id.)
@@ -251,14 +265,20 @@ router.put("/:messageId", async (req, res) => {
   res.json({ message: updated });
 });
 
-// DELETE /api/messages/:messageId — soft-delete own message
+// DELETE /api/messages/:messageId — own message, or any message when
+// moderating (server admin, or group admin in that group)
 router.delete("/:messageId", async (req, res) => {
   const meId = req.user.id;
   const { messageId } = req.params;
   const existing = await prisma.message.findUnique({ where: { id: messageId }, include: { attachment: true } });
   if (!existing) return res.status(404).json({ error: "Message not found." });
-  if (existing.senderId !== meId) return res.status(403).json({ error: "You can only delete your own messages." });
-  if (!(await ensureMember(meId, existing.channelId))) return res.status(403).json({ error: "Not a member." });
+  const isSender = existing.senderId === meId;
+  if (!isSender && !(await canModerate(meId, existing))) {
+    return res.status(403).json({ error: "You can only delete your own messages." });
+  }
+  if (isSender && !(await ensureMember(meId, existing.channelId))) {
+    return res.status(403).json({ error: "Not a member." });
+  }
   const updated = await prisma.message.update({
     where: { id: messageId },
     data: { isDeleted: true, content: "", updatedAt: new Date() },
@@ -269,6 +289,32 @@ router.delete("/:messageId", async (req, res) => {
   const payload = { id: updated.id, channelId: updated.channelId, message: updated };
   await deliverToChannel(getIo(req), updated.channelId, "message_deleted", payload);
   res.json({ message: updated });
+});
+
+// POST /api/messages/:messageId/report — flag someone else's message for
+// the channel's admins (group panel) and server admins (/api/admin/reports)
+router.post("/:messageId/report", async (req, res) => {
+  const meId = req.user.id;
+  const { messageId } = req.params;
+  const message = await prisma.message.findUnique({
+    where: { id: messageId },
+    select: { id: true, channelId: true, senderId: true, isDeleted: true },
+  });
+  if (!message || message.isDeleted) return res.status(404).json({ error: "Message not found." });
+  if (!(await ensureMember(meId, message.channelId))) return res.status(403).json({ error: "Not a member." });
+  if (message.senderId === meId) return res.status(400).json({ error: "You can't report your own message." });
+  const reason = typeof req.body?.reason === "string" ? req.body.reason.trim().slice(0, 500) : null;
+  try {
+    const report = await prisma.messageReport.create({
+      data: { messageId, reporterId: meId, reason: reason || null },
+    });
+    res.status(201).json({ report });
+  } catch (e) {
+    // one report per member per message — re-reporting is a no-op
+    if (e?.code === "P2002") return res.json({ ok: true, already: true });
+    console.error("report failed", e);
+    res.status(500).json({ error: "Couldn't file the report." });
+  }
 });
 
 // POST /api/messages/:messageId/reactions — toggle emoji reaction { emoji }

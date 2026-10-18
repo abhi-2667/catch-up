@@ -92,6 +92,20 @@ router.post("/dm", async (req, res) => {
   if (!userId || userId === meId) return res.status(400).json({ error: "Invalid peer." });
   const peer = await prisma.user.findUnique({ where: { id: userId } });
   if (!peer) return res.status(404).json({ error: "User not found." });
+  // blocks run both ways — neither party can open the DM
+  const blocked = await prisma.userBlock.findFirst({
+    where: {
+      OR: [
+        { blockerId: meId, blockedId: userId },
+        { blockerId: userId, blockedId: meId },
+      ],
+    },
+  });
+  if (blocked) {
+    return res.status(403).json({
+      error: blocked.blockerId === meId ? "You blocked this user." : "You can't start a conversation with this user.",
+    });
+  }
 
   // find existing non-group channel containing exactly these two users
   const existing = await prisma.channel.findFirst({
@@ -320,6 +334,66 @@ router.delete("/:channelId/admins/:userId", async (req, res) => {
   const channel = await loadDTO(channelId, meId);
   await deliverToChannel(getIo(req), channelId, "channel:updated", { channel });
   res.json({ channel });
+});
+
+// moderation rights over a channel: server admins anywhere, group admins
+// inside their own groups (DMs have no admins besides server admins)
+async function canModerateChannel(meId, channelId, isGroup) {
+  const me = await prisma.user.findUnique({ where: { id: meId }, select: { isAdmin: true } });
+  if (me?.isAdmin) return true;
+  if (!isGroup) return false;
+  const mine = await prisma.channelMember.findUnique({
+    where: { userId_channelId: { userId: meId, channelId } },
+    select: { role: true },
+  });
+  return mine?.role === "ADMIN";
+}
+
+// GET /api/channels/:channelId/reports — open reports on this group's
+// messages, for group admins (server admins see everything via /api/admin)
+router.get("/:channelId/reports", async (req, res) => {
+  const meId = req.user.id;
+  const { channelId } = req.params;
+  const ch = await prisma.channel.findUnique({ where: { id: channelId }, select: { isGroup: true } });
+  if (!ch) return res.status(404).json({ error: "Channel not found." });
+  if (!(await canModerateChannel(meId, channelId, ch.isGroup))) {
+    return res.status(403).json({ error: "Admins only." });
+  }
+  const reports = await prisma.messageReport.findMany({
+    where: { status: "OPEN", message: { channelId } },
+    include: {
+      reporter: { select: { id: true, username: true } },
+      message: {
+        select: {
+          id: true,
+          content: true,
+          isDeleted: true,
+          createdAt: true,
+          sender: { select: { id: true, username: true } },
+        },
+      },
+    },
+    orderBy: { createdAt: "desc" },
+    take: 50,
+  });
+  res.json({ reports });
+});
+
+// POST /api/channels/:channelId/reports/:reportId/dismiss — reviewed, done
+router.post("/:channelId/reports/:reportId/dismiss", async (req, res) => {
+  const meId = req.user.id;
+  const { channelId, reportId } = req.params;
+  const ch = await prisma.channel.findUnique({ where: { id: channelId }, select: { isGroup: true } });
+  if (!ch) return res.status(404).json({ error: "Channel not found." });
+  if (!(await canModerateChannel(meId, channelId, ch.isGroup))) {
+    return res.status(403).json({ error: "Admins only." });
+  }
+  const report = await prisma.messageReport.findFirst({
+    where: { id: reportId, message: { channelId } },
+  });
+  if (!report) return res.status(404).json({ error: "Report not found." });
+  const updated = await prisma.messageReport.update({ where: { id: report.id }, data: { status: "DISMISSED" } });
+  res.json({ report: updated });
 });
 
 export default router;

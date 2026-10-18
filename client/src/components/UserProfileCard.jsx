@@ -1,10 +1,10 @@
-import { X, MessageSquare } from "lucide-react";
+import { X, MessageSquare, Ban, ShieldCheck } from "lucide-react";
 import Avatar from "./Avatar.jsx";
 import { lastSeenText } from "./MessageBubble.jsx";
 
 // Lightweight profile card for any user you see in a conversation.
 // Enriched with presence from the users list when available.
-export default function UserProfileCard({ user, meId, sharedChannels = [], onClose, onMessage }) {
+export default function UserProfileCard({ user, meId, sharedChannels = [], blocked = false, onClose, onMessage, onToggleBlock }) {
   if (!user) return null;
   const isMe = user.id === meId;
   return (
@@ -48,6 +48,20 @@ export default function UserProfileCard({ user, meId, sharedChannels = [], onClo
             className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-indigo-600 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-500 active:scale-[0.98]"
           >
             <MessageSquare size={16} /> Message
+          </button>
+        )}
+        {!isMe && onToggleBlock && (
+          <button
+            onClick={() => onToggleBlock(!blocked)}
+            className={`mt-2 inline-flex w-full items-center justify-center gap-2 rounded-2xl border py-2.5 text-sm font-semibold transition active:scale-[0.98] ${
+              blocked
+                ? "border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                : "border-red-200 bg-red-50 text-red-600 hover:bg-red-100 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300 dark:hover:bg-red-500/20"
+            }`}
+            title={blocked ? "Allow DMs again" : "Stop DMs with this user"}
+          >
+            {blocked ? <ShieldCheck size={16} /> : <Ban size={16} />}
+            {blocked ? "Unblock" : "Block"} {user.username}
           </button>
         )}
         {isMe && (

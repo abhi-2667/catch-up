@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Hash,
   PanelRight,
@@ -49,6 +49,8 @@ export default function ChatView({
   onOpenImage,
   onOpenProfile,
   onToggleMute,
+  meIsAdmin = false,
+  onReport,
   users = [],
   onRename,
   onAddMembers,
@@ -68,6 +70,11 @@ export default function ChatView({
   const [searchQuery, setSearchQuery] = useState("");
   const [matchIdx, setMatchIdx] = useState(0);
   const [replyTo, setReplyTo] = useState(null); // quote-reply target
+  // moderation: server admins anywhere, group admins inside their groups
+  const canModerateOthers =
+    meIsAdmin || (channel?.isGroup && channel.members?.some((m) => m.id === meId && m.role === "ADMIN"));
+  const [reports, setReports] = useState([]); // open reports on this group
+  const [reportsError, setReportsError] = useState("");
   const inputApiRef = useRef(null); // staged-file target for the drop zone
   const [dragging, setDragging] = useState(false);
 
@@ -101,7 +108,35 @@ export default function ChatView({
     setSearchResults([]);
     setMatchIdx(0);
     setReplyTo(null);
+    setReports([]);
+    setReportsError("");
   }, [channel?.id]);
+
+  const loadReports = useCallback(async () => {
+    if (!channel?.id || !canModerateOthers) return;
+    setReportsError("");
+    try {
+      const { reports } = await api.channelReports(channel.id);
+      setReports(reports ?? []);
+    } catch (e) {
+      setReports([]);
+      setReportsError(e?.message || "Couldn't load reports");
+    }
+  }, [channel?.id, canModerateOthers]);
+
+  // pull reports when the info panel opens for a moderated group
+  useEffect(() => {
+    if (showInfo && channel?.isGroup && canModerateOthers) loadReports();
+  }, [showInfo, channel?.id, canModerateOthers, loadReports]);
+
+  async function dismissReport(reportId) {
+    try {
+      await api.dismissReport(channel.id, reportId);
+      setReports((prev) => prev.filter((r) => r.id !== reportId));
+    } catch (e) {
+      setReportsError(e?.message || "Couldn't dismiss the report");
+    }
+  }
 
   useEffect(() => {
     function onKey(e) {
@@ -380,6 +415,8 @@ export default function ChatView({
             onOpenProfile={onOpenProfile}
             onQuote={setReplyTo}
             onJumpToMessage={onJumpToMessage}
+            canModerate={!!canModerateOthers}
+            onReport={onReport}
           />
           <ReadFooter messages={messages} meId={meId} />
         </div>
@@ -446,6 +483,52 @@ export default function ChatView({
               </span>
               <span className="text-[11px] text-zinc-400">{channel.muted ? "On" : "Off"}</span>
             </button>
+
+            {channel.isGroup && canModerateOthers && (
+              <div className="mt-5">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                  Reports{reports.length > 0 ? ` · ${reports.length}` : ""}
+                </h4>
+                {reportsError && <p className="mt-2 text-xs text-red-600">{reportsError}</p>}
+                {reports.length === 0 && !reportsError && (
+                  <p className="mt-2 text-[13px] text-zinc-400">Nothing reported. Nice.</p>
+                )}
+                <div className="mt-2 space-y-2">
+                  {reports.map((r) => (
+                    <div
+                      key={r.id}
+                      className="rounded-2xl border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-700 dark:bg-zinc-800/60"
+                    >
+                      <p className="truncate text-[13px] font-medium text-zinc-800 dark:text-zinc-100">
+                        {r.message?.isDeleted ? "Message deleted" : r.message?.content || "📎 Attachment"}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                        by {r.message?.sender?.username ?? "unknown"} · reported by {r.reporter?.username ?? "unknown"}
+                      </p>
+                      <div className="mt-2 flex gap-2">
+                        {!r.message?.isDeleted && (
+                          <button
+                            onClick={() => {
+                              onDelete?.(r.message.id);
+                              setReports((prev) => prev.filter((x) => x.id !== r.id));
+                            }}
+                            className="rounded-xl bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-100 dark:bg-red-500/10 dark:text-red-300 dark:hover:bg-red-500/20"
+                          >
+                            Delete message
+                          </button>
+                        )}
+                        <button
+                          onClick={() => dismissReport(r.id)}
+                          className="rounded-xl border border-zinc-200 px-2.5 py-1.5 text-xs font-semibold text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <h4 className="mt-5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
               Members · {channel.members?.length ?? 0}

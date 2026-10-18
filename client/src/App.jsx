@@ -69,6 +69,8 @@ function Shell() {
   // full-screen image preview + user profile card
   const [lightbox, setLightbox] = useState(null);
   const [profileUser, setProfileUser] = useState(null);
+  // users I've blocked (from GET /api/users/blocks — blocking only)
+  const [blockedUsers, setBlockedUsers] = useState([]);
   const openLightbox = useCallback((att) => setLightbox(att), []);
   const openProfile = useCallback(
     (sender) => {
@@ -116,12 +118,22 @@ function Shell() {
     }
   }, []);
 
+  const refreshBlocks = useCallback(async () => {
+    try {
+      const { blocking } = await api.blocks();
+      setBlockedUsers(blocking ?? []);
+    } catch (e) {
+      console.error(e);
+    }
+  }, []);
+
   // initial load
   useEffect(() => {
     if (!user) return;
     refreshChannels();
     refreshUsers();
-  }, [user, refreshChannels, refreshUsers]);
+    refreshBlocks();
+  }, [user, refreshChannels, refreshUsers, refreshBlocks]);
 
   // join active room + fetch history + mark read
   useEffect(() => {
@@ -598,6 +610,38 @@ function Shell() {
     });
   }, []);
 
+  // ---- moderation: block users, report messages ----
+  const handleToggleBlock = useCallback(
+    async (peerId, block) => {
+      // optimistic — the directory list re-syncs once the server confirms
+      setBlockedUsers((prev) =>
+        block ? [...prev.filter((u) => u.id !== peerId), { id: peerId }] : prev.filter((u) => u.id !== peerId)
+      );
+      try {
+        if (block) await api.blockUser(peerId);
+        else await api.unblockUser(peerId);
+        await refreshUsers(); // blocked users leave the directory
+        toast(block ? "User blocked" : "User unblocked", "success");
+      } catch (e) {
+        await refreshBlocks(); // resync on failure
+        toast(e.message || "Couldn't update block", "error");
+      }
+    },
+    [refreshUsers, refreshBlocks]
+  );
+
+  const handleReport = useCallback(
+    async (messageId) => {
+      try {
+        await api.reportMessage(messageId);
+        toast("Message reported to moderators", "success");
+      } catch (e) {
+        toast(e.message || "Couldn't report the message", "error");
+      }
+    },
+    []
+  );
+
   // ---- read state + per-conversation mute ----
   const handleMarkRead = useCallback(
     async (channelId) => {
@@ -794,6 +838,8 @@ function Shell() {
           onMarkRead={handleMarkRead}
           onMarkAllRead={handleMarkAllRead}
           onToggleMute={handleToggleMute}
+          blockedUsers={blockedUsers}
+          onUnblock={(peerId) => handleToggleBlock(peerId, false)}
           users={users}
           presence={presence}
           connected={connected}
@@ -815,6 +861,7 @@ function Shell() {
           onOpenImage={openLightbox}
           onOpenProfile={openProfile}
           meId={user.id}
+          meIsAdmin={!!user.isAdmin}
           socket={socket}
           typingUsers={typingUsers}
           presence={presence}
@@ -822,6 +869,7 @@ function Shell() {
           onBack={() => selectChannel(null)}
           onEdit={handleEdit}
           onDelete={handleDelete}
+          onReport={handleReport}
           onToggleReaction={handleToggleReaction}
           onPending={handlePending}
           onAcked={handleAcked}
@@ -844,11 +892,13 @@ function Shell() {
           user={profileUser}
           meId={user.id}
           sharedChannels={channels.filter((c) => c.members?.some((m) => m.id === profileUser.id))}
+          blocked={blockedUsers.some((u) => u.id === profileUser.id)}
           onClose={() => setProfileUser(null)}
           onMessage={(peerId) => {
             setProfileUser(null);
             handleNewDM(peerId);
           }}
+          onToggleBlock={(block) => handleToggleBlock(profileUser.id, block)}
         />
       )}
       <Toaster />

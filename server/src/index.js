@@ -10,6 +10,8 @@ import { verifyToken } from "./middleware/auth.js";
 import authRoutes from "./routes/auth.js";
 import channelRoutes from "./routes/channels.js";
 import messageRoutes from "./routes/messages.js";
+import userBlockRoutes from "./routes/blocks.js";
+import adminRoutes from "./routes/admin.js";
 import uploadRoutes from "./routes/uploads.js";
 import { UPLOAD_DIR, sweepOrphanUploads } from "./uploads.js";
 import { registerSocketHandlers } from "./sockets/index.js";
@@ -50,6 +52,8 @@ app.get("/api/health", (_req, res) => res.json({ ok: true, time: new Date().toIS
 app.use("/api/auth", authRoutes);
 app.use("/api/channels", channelRoutes);
 app.use("/api/messages", messageRoutes);
+app.use("/api/users", userBlockRoutes);
+app.use("/api/admin", adminRoutes);
 app.use("/api/uploads", uploadRoutes);
 // user-uploaded files are private: only a logged-in user may fetch them.
 // <img>/<a> tags can't send headers, so the client appends the JWT as a
@@ -86,6 +90,25 @@ async function ensureGroupAdmins() {
     console.error("admin backfill failed", e);
   }
 }
+
+// server-wide moderation: promote the longest-standing account when no
+// server admin exists (same convention as group admins)
+async function ensureServerAdmin() {
+  try {
+    const anyAdmin = await prisma.user.findFirst({ where: { isAdmin: true }, select: { id: true } });
+    if (anyAdmin) return;
+    const oldest = await prisma.user.findFirst({
+      orderBy: { createdAt: "asc" },
+      select: { id: true, username: true },
+    });
+    if (!oldest) return;
+    await prisma.user.update({ where: { id: oldest.id }, data: { isAdmin: true } });
+    console.log(`Made ${oldest.username} the server admin.`);
+  } catch (e) {
+    console.error("server admin backfill failed", e);
+  }
+}
+
 async function ensureSeed() {
   let general = await prisma.channel.findFirst({ where: { name: "general", isGroup: true } });
   if (!general) {
@@ -152,6 +175,7 @@ server.listen(PORT, async () => {
     }
     await ensureSeed();
     await ensureGroupAdmins();
+    await ensureServerAdmin();
   } catch (e) {
     console.error("seed failed", e);
   }

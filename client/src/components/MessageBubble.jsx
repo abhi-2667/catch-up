@@ -15,6 +15,7 @@ import {
   Copy,
   SmilePlus,
   Reply,
+  Flag,
 } from "lucide-react";
 import { formatBytes } from "./MessageInput.jsx";
 import { api } from "../api.js";
@@ -131,6 +132,8 @@ export default function MessageBubble({
   onOpenProfile,
   onQuote,
   onJumpToMessage,
+  canModerate = false,
+  onReport,
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(msg.content);
@@ -448,6 +451,16 @@ export default function MessageBubble({
                 <Copy size={16} />
               </button>
             )}
+            {!mine && onReport && (
+              <button
+                title="Report to moderators"
+                aria-label="Report message"
+                onClick={() => onReport(msg.id)}
+                className="rounded-lg p-2 text-zinc-600 hover:bg-red-50 hover:text-red-600 dark:text-zinc-300 dark:hover:bg-red-500/10"
+              >
+                <Flag size={16} />
+              </button>
+            )}
             {mine && (
               <>
                 <span className="mx-0.5 h-4 w-px bg-zinc-200 dark:bg-zinc-700" />
@@ -470,15 +483,17 @@ export default function MessageBubble({
                 >
                   <Pencil size={16} />
                 </button>
-                <button
-                  title="Delete"
-                  aria-label="Delete message"
-                  onClick={() => onDelete?.(msg.id)}
-                  className="rounded-lg p-2 text-zinc-600 hover:bg-red-50 hover:text-red-600 dark:text-zinc-300 dark:hover:bg-red-500/10"
-                >
-                  <Trash2 size={16} />
-                </button>
               </>
+            )}
+            {(mine || canModerate) && (
+              <button
+                title={mine ? "Delete" : "Delete (moderator)"}
+                aria-label="Delete message"
+                onClick={() => onDelete?.(msg.id)}
+                className="rounded-lg p-2 text-zinc-600 hover:bg-red-50 hover:text-red-600 dark:text-zinc-300 dark:hover:bg-red-500/10"
+              >
+                <Trash2 size={16} />
+              </button>
             )}
           </div>
         )}
@@ -579,24 +594,39 @@ export default function MessageBubble({
                       >
                         <Info size={16} /> Info
                       </button>
-                      <button
-                        onClick={() => {
-                          onDelete?.(msg.id);
-                          setActionsOpen(false);
-                        }}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-sm text-red-600 hover:bg-red-50 dark:hover:bg-red-500/10"
-                      >
-                        <Trash2 size={16} /> Delete
-                      </button>
                     </>
                   )}
-                  {!mine && (
+                  {(mine || canModerate) && (
                     <button
-                      onClick={() => setActionsOpen(false)}
-                      className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-[13px] text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                      onClick={() => {
+                        onDelete?.(msg.id);
+                        setActionsOpen(false);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-sm text-red-600 hover:bg-red-50 dark:hover:bg-red-500/10"
                     >
-                      <X size={16} /> Close
+                      <Trash2 size={16} /> {mine ? "Delete" : "Delete (moderator)"}
                     </button>
+                  )}
+                  {!mine && (
+                    <>
+                      {onReport && (
+                        <button
+                          onClick={() => {
+                            onReport(msg.id);
+                            setActionsOpen(false);
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-sm text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                        >
+                          <Flag size={16} /> Report
+                        </button>
+                      )}
+                      <button
+                        onClick={() => setActionsOpen(false)}
+                        className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-[13px] text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                      >
+                        <X size={16} /> Close
+                      </button>
+                    </>
                   )}
                 </div>
               </>

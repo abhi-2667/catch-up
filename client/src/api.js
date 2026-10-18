@@ -57,6 +57,13 @@ export const api = {
   },
   markRead: (channelId) => req(`/api/messages/${channelId}/read`, { method: "POST" }),
   readAll: () => req("/api/messages/read-all", { method: "POST" }),
+  reportMessage: (messageId, reason) => req(`/api/messages/${messageId}/report`, { method: "POST", body: { reason } }),
+  channelReports: (channelId) => req(`/api/channels/${channelId}/reports`),
+  dismissReport: (channelId, reportId) =>
+    req(`/api/channels/${channelId}/reports/${reportId}/dismiss`, { method: "POST" }),
+  blocks: () => req("/api/users/blocks"),
+  blockUser: (userId) => req(`/api/users/${userId}/block`, { method: "PUT" }),
+  unblockUser: (userId) => req(`/api/users/${userId}/block`, { method: "DELETE" }),
   editMessage: (messageId, content) => req(`/api/messages/${messageId}`, { method: "PUT", body: { content } }),
   deleteMessage: (messageId) => req(`/api/messages/${messageId}`, { method: "DELETE" }),
   toggleReaction: (messageId, emoji) => req(`/api/messages/${messageId}/reactions`, { method: "POST", body: { emoji } }),

@@ -37,6 +37,8 @@ export default function MessageList({
   onOpenProfile,
   onQuote,
   onJumpToMessage,
+  canModerate = false,
+  onReport,
 }) {
   const bottomRef = useRef(null);
   const scrollRef = useRef(null);
@@ -246,6 +248,8 @@ export default function MessageList({
                 onOpenProfile={onOpenProfile}
                 onQuote={onQuote}
                 onJumpToMessage={onJumpToMessage}
+                canModerate={canModerate}
+                onReport={onReport}
               />
             </div>
           );

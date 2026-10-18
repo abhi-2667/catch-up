@@ -17,6 +17,7 @@ import {
   BellOff,
   Moon,
   Sun,
+  Ban,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext.jsx";
 import { listStamp, timeAgo } from "./MessageBubble.jsx";
@@ -60,6 +61,8 @@ export default function Sidebar({
   onMarkRead,
   onMarkAllRead,
   onToggleMute,
+  blockedUsers = [],
+  onUnblock,
   users,
   presence,
   connected,
@@ -71,6 +74,7 @@ export default function Sidebar({
   const [msgResults, setMsgResults] = useState([]); // global message search
   const [msgSearching, setMsgSearching] = useState(false);
   const [ctxMenu, setCtxMenu] = useState(null); // right-click menu { channelId, x, y }
+  const [showBlocked, setShowBlocked] = useState(false);
   const [showNew, setShowNew] = useState(false);
   const [userQuery, setUserQuery] = useState("");
   const [groupName, setGroupName] = useState("");
@@ -821,6 +825,41 @@ export default function Sidebar({
                 <span className="text-[11px] text-zinc-400">{dark ? "Dark" : "Light"}</span>
               </button>
             </div>
+
+            {/* blocked users */}
+            {blockedUsers.length > 0 && (
+              <div className="mt-4 rounded-2xl border border-zinc-200 p-3 text-left dark:border-zinc-700">
+                <button
+                  onClick={() => setShowBlocked((s) => !s)}
+                  className="flex w-full items-center gap-2 text-[13px] font-medium text-zinc-700 dark:text-zinc-200"
+                >
+                  <Ban size={16} />
+                  <span className="flex-1">Blocked users</span>
+                  <span className="text-[11px] text-zinc-400">{blockedUsers.length}</span>
+                </button>
+                {showBlocked && (
+                  <ul className="mt-2 space-y-1.5">
+                    {blockedUsers.map((u) => (
+                      <li
+                        key={u.id}
+                        className="flex items-center gap-2 rounded-xl bg-zinc-50 px-2.5 py-1.5 dark:bg-zinc-800/60"
+                      >
+                        <Avatar user={u} size={26} online={u.status === "ONLINE" ? true : u.status === "OFFLINE" ? false : undefined} />
+                        <span className="min-w-0 flex-1 truncate text-[13px] text-zinc-700 dark:text-zinc-200">
+                          {u.username ?? "Unknown"}
+                        </span>
+                        <button
+                          onClick={() => onUnblock?.(u.id)}
+                          className="shrink-0 rounded-lg bg-white px-2 py-1 text-[11px] font-semibold text-indigo-600 ring-1 ring-zinc-200 transition hover:bg-indigo-50 dark:bg-zinc-700 dark:text-indigo-300 dark:ring-zinc-600"
+                        >
+                          Unblock
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
             <input
               ref={avatarFileRef}
               type="file"
