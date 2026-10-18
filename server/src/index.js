@@ -168,8 +168,10 @@ server.listen(PORT, async () => {
     if (stale.count > 0) console.log(`Reset ${stale.count} ghost ONLINE user(s) to OFFLINE.`);
     await runReceiptMaintenanceOnce();
     try {
-      const swept = await sweepOrphanUploads(prisma);
-      if (swept > 0) console.log(`Removed ${swept} orphaned upload(s).`);
+      const { removed, repaired } = await sweepOrphanUploads(prisma);
+      if (removed || repaired) {
+        console.log(`Upload maintenance: removed ${removed} orphaned file(s), cleared ${repaired} avatar(s) missing their file.`);
+      }
     } catch (e) {
       console.error("upload sweep failed", e);
     }
