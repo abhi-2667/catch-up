@@ -19,6 +19,7 @@ export default function MessageList({
   messages,
   channelId,
   meId,
+  meUsername,
   typingUsers,
   isGroup,
   matchIds = [],
@@ -237,6 +238,7 @@ export default function MessageList({
                 msg={m}
                 mine={m.senderId === meId}
                 meId={meId}
+                meUsername={meUsername}
                 grouped={grouped}
                 showSender={isGroup}
                 onEdit={onEdit}

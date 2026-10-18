@@ -22,6 +22,46 @@ const messageInclude = {
   },
 };
 
+// ---- @mentions ------------------------------------------------------------
+// Tokens are resolved against the room's members at send time (case-
+// insensitive, sender excluded, unknown names ignored). The rows feed the
+// sidebar's "mentions you" count; a personal-room "mention" event lets the
+// client alert through a muted conversation.
+const MENTION_RE = /@([A-Za-z0-9_.-]{1,32})/g;
+
+function mentionedUsernames(text) {
+  const names = new Set();
+  for (const m of String(text ?? "").matchAll(MENTION_RE)) names.add(m[1].toLowerCase());
+  return names;
+}
+
+// Sync a message's Mention rows to its current text. Returns the users
+// NEWLY mentioned (not mentioned before this call) so the caller pings
+// exactly them — an edit that keeps the same mentions stays silent.
+async function syncMentions(messageId, channelId, senderId, text) {
+  const wanted = mentionedUsernames(text);
+  const before = await prisma.mention.findMany({ where: { messageId }, select: { userId: true } });
+  const beforeSet = new Set(before.map((r) => r.userId));
+  let targets = [];
+  if (wanted.size > 0) {
+    const members = await prisma.channelMember.findMany({
+      where: { channelId },
+      select: { userId: true, user: { select: { id: true, username: true } } },
+    });
+    targets = members.filter((m) => m.userId !== senderId && wanted.has((m.user.username ?? "").toLowerCase()));
+  }
+  const keep = targets.map((t) => t.userId);
+  // SQLite Prisma has no createMany(skipDuplicates) — but `fresh` already
+  // excludes rows that exist, so a plain createMany can't collide
+  const fresh = targets.filter((t) => !beforeSet.has(t.userId));
+  if (fresh.length > 0) {
+    await prisma.mention.createMany({ data: fresh.map((t) => ({ messageId, userId: t.userId })) });
+  }
+  // notIn [] matches every row — an edit that drops its mentions clears them
+  await prisma.mention.deleteMany({ where: { messageId, userId: { notIn: keep } } });
+  return fresh.map((t) => t.user);
+}
+
 // per-user send flood guard: bursts are fine, sustained flooding isn't.
 // (the REST rate limiter can't see socket traffic, so this is its twin)
 const SEND_WINDOW_MS = 5_000;
@@ -106,10 +146,14 @@ export function registerSocketHandlers(io) {
           },
           include: messageInclude,
         });
+        const freshMentions = text ? await syncMentions(message.id, channelId, userId, text) : [];
         const out = echoId ? { ...message, clientId: echoId } : message;
         // exact-once: room broadcast for sockets in the room, direct copy
         // for member sockets that aren't (see fanout.js)
         await deliverToChannel(io, channelId, "receive_message", out);
+        // personal-room ping for @mentions — delivered even to members who
+        // muted the conversation, so the client can alert anyway
+        for (const u of freshMentions) io.to(`user:${u.id}`).emit("mention", { message: out, channelId });
         if (typeof ack === "function") ack(out);
       } catch (e) {
         console.error("send_message failed", e);
@@ -140,7 +184,11 @@ export function registerSocketHandlers(io) {
           data: { content: text, isEdited: true, updatedAt: new Date() },
           include: messageInclude,
         });
+        // re-resolve mentions: added names get pinged, dropped names lose
+        // their rows (and thus their sidebar counts)
+        const freshMentions = await syncMentions(messageId, existing.channelId, userId, text);
         await fanOutChannel(updated.channelId, "message_updated", updated);
+        for (const u of freshMentions) io.to(`user:${u.id}`).emit("mention", { message: updated, channelId: updated.channelId });
         if (typeof ack === "function") ack(updated);
       } catch (e) {
         console.error("edit_message failed", e);

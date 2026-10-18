@@ -28,6 +28,7 @@ function channelDTO(c, meId) {
     onlyAdminsCanAdd: c.onlyAdminsCanAdd ?? false,
     muted: mine?.muted ?? false,
     archived: mine?.archived ?? false,
+    mentions: 0, // unread "mentions you" count — filled in by the list route
     createdAt: c.createdAt,
     peer,
     members: c.members.map((m) => ({ ...m.user, role: m.role })),
@@ -61,7 +62,7 @@ router.get("/", async (req, res) => {
   // Batched into 2 queries total (was 2 per channel — an N+1).
   const ids = channels.map((c) => c.id);
   const notReadByMe = { channelId: { in: ids }, senderId: { not: meId }, receipts: { none: { userId: meId } } };
-  const [countRows, oldestRows] = await Promise.all([
+  const [countRows, oldestRows, mentionRows] = await Promise.all([
     prisma.message.groupBy({
       by: ["channelId"],
       where: notReadByMe,
@@ -72,13 +73,28 @@ router.get("/", async (req, res) => {
       orderBy: [{ channelId: "asc" }, { createdAt: "asc" }],
       select: { id: true, channelId: true },
     }),
+    // unread messages that @mention me (deleted ones don't count)
+    prisma.mention.findMany({
+      where: {
+        userId: meId,
+        message: { channelId: { in: ids }, senderId: { not: meId }, isDeleted: false, receipts: { none: { userId: meId } } },
+      },
+      select: { message: { select: { channelId: true } } },
+    }),
   ]);
   const unreadBy = new Map(countRows.map((r) => [r.channelId, r._count._all]));
+  const mentionBy = new Map();
+  for (const r of mentionRows) mentionBy.set(r.message.channelId, (mentionBy.get(r.message.channelId) ?? 0) + 1);
   const firstBy = new Map();
   for (const m of oldestRows) if (!firstBy.has(m.channelId)) firstBy.set(m.channelId, m.id);
   const withUnread = channels.map((c) => {
     const unread = unreadBy.get(c.id) ?? 0;
-    return { ...channelDTO(c, meId), unread, firstUnreadId: unread > 0 ? firstBy.get(c.id) ?? null : null };
+    return {
+      ...channelDTO(c, meId),
+      unread,
+      mentions: mentionBy.get(c.id) ?? 0,
+      firstUnreadId: unread > 0 ? firstBy.get(c.id) ?? null : null,
+    };
   });
   // sort by last message recency
   withUnread.sort(

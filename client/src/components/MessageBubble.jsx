@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
+import { remarkMentions } from "../lib/mentions.js";
 import EmojiPicker from "emoji-picker-react";
 import {
   Check,
@@ -121,6 +122,7 @@ export default function MessageBubble({
   msg,
   mine,
   meId,
+  meUsername,
   grouped,
   showSender,
   onEdit,
@@ -318,7 +320,41 @@ export default function MessageBubble({
           </div>
         ) : msg.content ? (
           <div className={`md-bubble whitespace-pre-wrap break-words ${mine ? "md-bubble--mine" : ""}`}>
-            <ReactMarkdown>{msg.content}</ReactMarkdown>
+            <ReactMarkdown
+              remarkPlugins={[remarkMentions]}
+              // defaultUrlTransform strips unknown protocols (mention: would
+              // be dropped); keep its sanitization for everything else
+              urlTransform={(url) => (url.startsWith("mention:") ? url : defaultUrlTransform(url))}
+              components={{
+                // @mention chips (mine highlighted) + normal external links
+                a({ href, children }) {
+                  const url = href ?? "";
+                  if (url.startsWith("mention:")) {
+                    const name = url.slice("mention:".length);
+                    const isMe = name.toLowerCase() === (meUsername ?? "").toLowerCase();
+                    return (
+                      <span
+                        title={isMe ? `You were mentioned by @${name}` : `@${name}`}
+                        className={`mx-0.5 rounded-md px-1 py-0.5 text-[0.95em] font-semibold ${
+                          isMe
+                            ? "bg-amber-100 text-amber-900 dark:bg-amber-400/20 dark:text-amber-200"
+                            : "bg-zinc-100 text-zinc-700 dark:bg-zinc-700/60 dark:text-zinc-200"
+                        }`}
+                      >
+                        {children}
+                      </span>
+                    );
+                  }
+                  return (
+                    <a href={url} target="_blank" rel="noreferrer noopener">
+                      {children}
+                    </a>
+                  );
+                },
+              }}
+            >
+              {msg.content}
+            </ReactMarkdown>
           </div>
         ) : null}
 

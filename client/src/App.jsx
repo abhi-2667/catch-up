@@ -222,6 +222,30 @@ function Shell() {
       }
     };
 
+    // @mention ping (separate personal-room event): always bump the badge,
+    // but only alert when the room is muted — unmuted chats already made
+    // noise via receive_message. A mention cutting through mute is the
+    // entire point of the feature.
+    const onMention = ({ message, channelId: cid } = {}) => {
+      if (!message || !cid || message.senderId === user?.id) return;
+      setChannels((prev) => prev.map((c) => (c.id === cid ? { ...c, mentions: (c.mentions ?? 0) + 1 } : c)));
+      const chan = channelsRef.current.find((c) => c.id === cid);
+      if (!chan?.muted) return;
+      playReceive();
+      try {
+        if (
+          document.hidden &&
+          localStorage.getItem("hearth.notify") === "1" &&
+          "Notification" in window &&
+          Notification.permission === "granted"
+        ) {
+          new Notification(`${message.sender?.username ?? "Someone"} mentioned you`, {
+            body: (message.content || "mentioned you").slice(0, 120),
+          });
+        }
+      } catch {}
+    };
+
     const onTyping = ({ channelId, username, typing, userId }) => {
       if (userId === user?.id) return;
       const key = `${channelId}:${username}`;
@@ -372,6 +396,7 @@ function Shell() {
     };
 
     socket.on("receive_message", onMessage);
+    socket.on("mention", onMention);
     socket.on("message_updated", onUpdated);
     socket.on("message_deleted", onDeleted);
     socket.on("reaction_updated", onReaction);
@@ -384,6 +409,7 @@ function Shell() {
     socket.on("connect", onConnect);
     return () => {
       socket.off("receive_message", onMessage);
+      socket.off("mention", onMention);
       socket.off("message_updated", onUpdated);
       socket.off("message_deleted", onDeleted);
       socket.off("reaction_updated", onReaction);
@@ -400,7 +426,7 @@ function Shell() {
   // apply a channel open to the UI state (badge clear + unread anchor)
   const openChannel = useCallback((id) => {
     setActiveId(id);
-    setChannels((prev) => prev.map((c) => (c.id === id ? { ...c, unread: 0 } : c)));
+    setChannels((prev) => prev.map((c) => (c.id === id ? { ...c, unread: 0, mentions: 0 } : c)));
     // capture the unread anchor before mark-read wipes the counts
     const c = channelsRef.current.find((x) => x.id === id);
     setUnreadAnchor(
@@ -911,6 +937,7 @@ function Shell() {
           onOpenImage={openLightbox}
           onOpenProfile={openProfile}
           meId={user.id}
+          meUsername={user.username}
           meIsAdmin={!!user.isAdmin}
           socket={socket}
           typingUsers={typingUsers}

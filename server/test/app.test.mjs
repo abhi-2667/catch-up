@@ -258,6 +258,47 @@ test("mute: stored per member, never broadcast to peers", async () => {
   assert.ok(userA.id && userB.id);
 });
 
+test("mentions: resolved against members, counted until read, alert through mute", async () => {
+  const { token: tokA, user: userA } = await signup(`t_ment_${stamp()}`);
+  const { token: tokB, user: userB } = await signup(`t_mentb_${stamp()}`);
+  const { channel } = await api("/api/channels/dm", { method: "POST", body: { userId: userB.id }, token: tokA });
+
+  const sB = await connect(tokB); // personal room joined at connect
+  const pings = [];
+  sB.on("mention", (p) => pings.push(p));
+  const sA = await connect(tokA);
+
+  // case-insensitive hit on B + a token that resolves to nobody
+  await emitAck(sA, "send_message", {
+    channelId: channel.id,
+    content: `hey @${userB.username.toUpperCase()} and @ghost_${stamp()}`,
+    clientId: "mn1",
+  });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(pings.length, 1, "target gets exactly one mention ping");
+  assert.equal(pings[0].channelId, channel.id);
+
+  const rows = await prisma.mention.findMany({ where: { message: { channelId: channel.id } }, select: { userId: true } });
+  assert.deepEqual(rows.map((r) => r.userId), [userB.id], "only real members are mentioned — no sender, no ghosts");
+
+  const forB = (await api("/api/channels", { token: tokB })).channels.find((c) => c.id === channel.id);
+  assert.equal(forB.mentions, 1, "unread mention counts in the sidebar");
+  const forA = (await api("/api/channels", { token: tokA })).channels.find((c) => c.id === channel.id);
+  assert.equal(forA.mentions, 0, "sender never counts their own mention");
+
+  // a mention still pings through a mute
+  await api(`/api/channels/${channel.id}`, { method: "PATCH", body: { muted: true }, token: tokB });
+  await emitAck(sA, "send_message", { channelId: channel.id, content: `muted ping @${userB.username}`, clientId: "mn2" });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(pings.length, 2, "mention events ignore the mute setting");
+
+  // reading the conversation clears the count
+  await api(`/api/messages/${channel.id}/read`, { method: "POST", token: tokB });
+  const after = (await api("/api/channels", { token: tokB })).channels.find((c) => c.id === channel.id);
+  assert.equal(after.mentions, 0, "reading the chat clears the mention badge");
+  assert.ok(userA.id && userB.id);
+});
+
 test("quote-reply: same-channel enforced, stub survives deletion", async () => {
   const { token, user: userA } = await signup(`t_quote_${stamp()}`);
   const { user: userB } = await signup(`t_quoteb_${stamp()}`);

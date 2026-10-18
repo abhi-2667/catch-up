@@ -615,11 +615,18 @@ export default function Sidebar({
                   </span>
                   {hasUnread && (
                     <span
+                      title={(c.mentions ?? 0) > 0 ? `${c.mentions} unread message(s) mention you` : `${c.unread} unread`}
                       className={`grid min-w-[22px] shrink-0 place-items-center rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
-                        active ? "bg-white text-zinc-900 dark:bg-zinc-900 dark:text-white" : "bg-indigo-600 text-white"
+                        (c.mentions ?? 0) > 0
+                          ? active
+                            ? "bg-white text-amber-700 dark:bg-zinc-900 dark:text-amber-300"
+                            : "bg-amber-500 text-white"
+                          : active
+                            ? "bg-white text-zinc-900 dark:bg-zinc-900 dark:text-white"
+                            : "bg-indigo-600 text-white"
                       }`}
                     >
-                      {c.unread > 99 ? "99+" : c.unread}
+                      {(c.mentions ?? 0) > 0 ? `@${c.mentions > 9 ? "9+" : c.mentions}` : c.unread > 99 ? "99+" : c.unread}
                     </span>
                   )}
                 </span>

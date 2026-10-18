@@ -3,6 +3,7 @@ import EmojiPicker from "emoji-picker-react";
 import { SendHorizonal, SmilePlus, Paperclip, X, Loader2, FileText } from "lucide-react";
 import { emitAck, makeClientId } from "../emitAck.js";
 import { api } from "../api.js";
+import Avatar from "./Avatar.jsx";
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 export const MAX_MESSAGE_CHARS = 2000;
@@ -26,11 +27,13 @@ export function formatBytes(n) {
 }
 
 export default forwardRef(function MessageInput(
-  { socket, channelId, meId, onSent, onPending, onAcked, onFailed, disabled, replyTo = null, onClearReply },
+  { socket, channelId, meId, members = [], onSent, onPending, onAcked, onFailed, disabled, replyTo = null, onClearReply },
   ref
 ) {
   const [value, setValue] = useState("");
   const [showEmoji, setShowEmoji] = useState(false);
+  const [mention, setMention] = useState(null); // active "@prefix" before the caret
+  const [mentionIdx, setMentionIdx] = useState(0);
   const [file, setFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState("");
   const [fileError, setFileError] = useState("");
@@ -52,6 +55,7 @@ export default forwardRef(function MessageInput(
   useEffect(() => {
     setValue("");
     setShowEmoji(false);
+    setMention(null);
     clearStaged();
     typingOn.current = false;
     requestAnimationFrame(() => {
@@ -149,6 +153,41 @@ export default forwardRef(function MessageInput(
     }
   }
 
+  // ---- @mention typeahead --------------------------------------------------
+  // while an "@word" sits right before the caret, offer matching members;
+  // Enter/Tab insert, arrows navigate, Esc dismisses (Enter still sends when
+  // nothing matches)
+  function detectMention(text, caret) {
+    const m = text.slice(0, caret).match(/(^|[\s(])@([A-Za-z0-9_.-]{0,32})$/);
+    return m ? { query: m[2], start: caret - m[2].length - 1 } : null; // start = index of the '@'
+  }
+
+  const mentionMatches = mention
+    ? members
+        .filter((m) => m.id !== meId && m.username.toLowerCase().startsWith(mention.query.toLowerCase()))
+        .slice(0, 6)
+    : [];
+
+  function pickMention(u) {
+    if (!u || !mention) return;
+    const el = taRef.current;
+    const caret = el?.selectionStart ?? value.length;
+    const before = value.slice(0, mention.start);
+    const after = value.slice(caret);
+    const next = `${before}@${u.username} ${after}`;
+    setValue(next);
+    emitTyping(next);
+    setMention(null);
+    setMentionIdx(0);
+    requestAnimationFrame(() => {
+      if (!el) return;
+      const pos = (before + "@" + u.username + " ").length;
+      el.focus();
+      el.setSelectionRange(pos, pos);
+      autoresize(el);
+    });
+  }
+
   async function send() {
     const text = value.trim();
     if ((!text && !file) || !socket || !channelId || disabled || uploading) return;
@@ -193,6 +232,7 @@ export default forwardRef(function MessageInput(
     clearTimeout(typingTimer.current);
     setValue("");
     setShowEmoji(false);
+    setMention(null);
     clearStaged();
     onClearReply?.();
     if (taRef.current) taRef.current.style.height = "auto";
@@ -232,6 +272,40 @@ export default forwardRef(function MessageInput(
             width={320}
             previewConfig={{ showPreview: false }}
           />
+        </div>
+      )}
+
+      {mention && mentionMatches.length > 0 && (
+        <div
+          className="absolute bottom-[68px] left-3 z-30 w-64 overflow-hidden rounded-2xl border border-zinc-200 bg-white py-1 shadow-pop animate-pop-in dark:border-zinc-700 dark:bg-zinc-800"
+          role="listbox"
+          aria-label="Mention someone"
+        >
+          <p className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+            Mention someone
+          </p>
+          {mentionMatches.map((u, i) => (
+            <button
+              key={u.id}
+              type="button"
+              role="option"
+              aria-selected={i === mentionIdx}
+              onMouseDown={(e) => {
+                e.preventDefault(); // keep the textarea focused
+                pickMention(u);
+              }}
+              onMouseEnter={() => setMentionIdx(i)}
+              className={`flex w-full items-center gap-2.5 px-3 py-2 text-left transition ${
+                i === mentionIdx ? "bg-indigo-50 dark:bg-indigo-500/15" : "hover:bg-zinc-50 dark:hover:bg-zinc-700/50"
+              }`}
+            >
+              <Avatar user={u} size={22} />
+              <span className="truncate text-sm font-medium text-zinc-800 dark:text-zinc-100">{u.username}</span>
+            </button>
+          ))}
+          <p className="border-t border-zinc-100 px-3 py-1.5 text-[10px] text-zinc-400 dark:border-zinc-700">
+            ↑↓ to navigate · Enter to insert · Esc to dismiss
+          </p>
         </div>
       )}
 
@@ -320,9 +394,33 @@ export default forwardRef(function MessageInput(
             setValue(e.target.value);
             emitTyping(e.target.value);
             autoresize(e.target);
+            setMention(detectMention(e.target.value, e.target.selectionStart ?? e.target.value.length));
+            setMentionIdx(0);
           }}
           onPaste={onPaste}
           onKeyDown={(e) => {
+            if (mention && mentionMatches.length > 0) {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setMentionIdx((i) => (i + 1) % mentionMatches.length);
+                return;
+              }
+              if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setMentionIdx((i) => (i - 1 + mentionMatches.length) % mentionMatches.length);
+                return;
+              }
+              if (e.key === "Enter" || e.key === "Tab") {
+                e.preventDefault();
+                pickMention(mentionMatches[mentionIdx]);
+                return;
+              }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setMention(null);
+                return;
+              }
+            }
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               send();

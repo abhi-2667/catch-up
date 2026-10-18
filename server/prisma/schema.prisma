@@ -23,6 +23,7 @@ model User {
   reactions    Reaction[]
   receipts     MessageReceipt[]
   memberships  ChannelMember[]
+  mentions     Mention[]
   blocking     UserBlock[]     @relation("blocker")
   blockedBy    UserBlock[]     @relation("blocked")
   reports      MessageReport[]
@@ -106,8 +107,24 @@ model Message {
   replies   Message[] @relation("ReplyTo")
 
   reports   MessageReport[]
+  mentions  Mention[]
 
   @@index([channelId, createdAt])
+}
+
+// @mentions: one row per (@message, @target) so the sidebar can count
+// "unread messages that mention me" with a single grouped query instead of
+// re-parsing message content (SQLite has no scalar arrays).
+model Mention {
+  id        String   @id @default(uuid())
+  messageId String
+  userId    String
+  createdAt DateTime @default(now())
+  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId])
+  @@index([userId])
 }
 
 model Reaction {

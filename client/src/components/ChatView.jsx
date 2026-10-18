@@ -35,6 +35,7 @@ export default function ChatView({
   onJumpToMessage,
   unreadAnchor,
   meId,
+  meUsername,
   socket,
   typingUsers,
   presence,
@@ -397,6 +398,7 @@ export default function ChatView({
             messages={messages}
             channelId={channel.id}
             meId={meId}
+            meUsername={meUsername}
             typingUsers={typingUsers}
             isGroup={channel.isGroup}
             matchIds={matchIds}
@@ -426,6 +428,7 @@ export default function ChatView({
           socket={socket}
           channelId={channel.id}
           meId={meId}
+          members={channel.members ?? []}
           onPending={onPending}
           onAcked={onAcked}
           onFailed={onFailed}
