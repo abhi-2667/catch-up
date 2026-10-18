@@ -489,7 +489,7 @@ export default function Sidebar({
                     <span className="truncate text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">
                       {c?.name ?? "Conversation"}
                     </span>
-                    <span className="shrink-0 text-[11px] tabular-nums text-zinc-400">{timeAgo(m.createdAt)}</span>
+                    <span className="shrink-0 text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">{timeAgo(m.createdAt)}</span>
                   </span>
                   <span className="mt-0.5 block truncate text-xs text-zinc-500 dark:text-zinc-400">
                     <span className="font-medium text-zinc-600 dark:text-zinc-300">{m.sender?.username ?? ""}: </span>
@@ -581,7 +581,7 @@ export default function Sidebar({
                           ? "text-white/60 dark:text-zinc-600"
                           : hasUnread
                             ? "font-semibold text-indigo-600 dark:text-indigo-400"
-                            : "text-zinc-400"
+                            : "text-zinc-500 dark:text-zinc-400"
                       }`}
                     >
                       {listStamp(c.lastMessage.createdAt)}
@@ -836,7 +836,7 @@ export default function Sidebar({
             <div className="mt-3 flex flex-col items-center gap-1.5">
               <Avatar user={user} size={76} />
               <p className="mt-1 text-[15px] font-semibold text-zinc-900 dark:text-zinc-50">{user?.username}</p>
-              <p className="text-xs text-zinc-400">{user?.email}</p>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">{user?.email}</p>
               <span
                 className={`mt-1 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ${
                   connected
@@ -856,7 +856,7 @@ export default function Sidebar({
               >
                 {muted ? <VolumeX size={17} /> : <Volume2 size={17} />}
                 <span className="flex-1">Message sounds</span>
-                <span className="text-[11px] text-zinc-400">{muted ? "Off" : "On"}</span>
+                <span className="text-[11px] text-zinc-500 dark:text-zinc-400">{muted ? "Off" : "On"}</span>
               </button>
               <button
                 onClick={flipNotify}
@@ -864,7 +864,7 @@ export default function Sidebar({
               >
                 {notify ? <Bell size={17} /> : <BellOff size={17} />}
                 <span className="flex-1">Background alerts</span>
-                <span className="text-[11px] text-zinc-400">{notify ? "On" : "Off"}</span>
+                <span className="text-[11px] text-zinc-500 dark:text-zinc-400">{notify ? "On" : "Off"}</span>
               </button>
               <button
                 onClick={flipTheme}
@@ -873,7 +873,7 @@ export default function Sidebar({
               >
                 {dark ? <Moon size={17} /> : <Sun size={17} />}
                 <span className="flex-1">Appearance</span>
-                <span className="text-[11px] text-zinc-400">{dark ? "Dark" : "Light"}</span>
+                <span className="text-[11px] text-zinc-500 dark:text-zinc-400">{dark ? "Dark" : "Light"}</span>
               </button>
             </div>
 
@@ -886,7 +886,7 @@ export default function Sidebar({
                 >
                   <Ban size={16} />
                   <span className="flex-1">Blocked users</span>
-                  <span className="text-[11px] text-zinc-400">{blockedUsers.length}</span>
+                  <span className="text-[11px] text-zinc-500 dark:text-zinc-400">{blockedUsers.length}</span>
                 </button>
                 {showBlocked && (
                   <ul className="mt-2 space-y-1.5">

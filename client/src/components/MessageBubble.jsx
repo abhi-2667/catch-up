@@ -678,7 +678,7 @@ export default function MessageBubble({
                       {info.readBy.map((r) => (
                         <li key={r.userId} className="flex items-baseline justify-between gap-2 text-[13px]">
                           <span className="font-medium text-zinc-800 dark:text-zinc-100">{r.username}</span>
-                          <span className="text-[11px] tabular-nums text-zinc-400">
+                          <span className="text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
                             {formatTime(r.readAt)} · <TimeAgo iso={r.readAt} />
                           </span>
                         </li>

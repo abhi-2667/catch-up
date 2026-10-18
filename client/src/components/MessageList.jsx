@@ -295,7 +295,7 @@ export function ReadFooter({ messages, meId }) {
   if (!allRead) return null;
   const last = mine[mine.length - 1];
   return (
-    <p className="flex items-center justify-end gap-1 px-5 pb-1.5 text-xs text-zinc-400">
+    <p className="flex items-center justify-end gap-1 px-5 pb-1.5 text-xs text-zinc-500 dark:text-zinc-400">
       <CheckCheck size={15} className="text-sky-500" /> Seen <TimeAgo iso={last.readAt ?? last.createdAt} />
     </p>
   );

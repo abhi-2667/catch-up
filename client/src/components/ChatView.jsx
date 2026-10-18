@@ -190,7 +190,7 @@ export default function ChatView({
         <p className="max-w-sm text-sm leading-relaxed text-zinc-500 dark:text-zinc-400">
           Choose a direct message or group room from the list — or start a new one with the compose button.
         </p>
-        <div className="mt-1 flex items-center gap-2 text-xs text-zinc-400">
+        <div className="mt-1 flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
           <span className="rounded-full border border-zinc-200 bg-white px-2.5 py-1 dark:border-zinc-700 dark:bg-zinc-900">**bold**</span>
           <span className="rounded-full border border-zinc-200 bg-white px-2.5 py-1 dark:border-zinc-700 dark:bg-zinc-900">*italic*</span>
           <span className="rounded-full border border-zinc-200 bg-white px-2.5 py-1 dark:border-zinc-700 dark:bg-zinc-900">`code`</span>
@@ -484,7 +484,7 @@ export default function ChatView({
               <span className="flex-1 text-left">
                 {channel.muted ? "Notifications muted" : "Mute notifications"}
               </span>
-              <span className="text-[11px] text-zinc-400">{channel.muted ? "On" : "Off"}</span>
+              <span className="text-[11px] text-zinc-500 dark:text-zinc-400">{channel.muted ? "On" : "Off"}</span>
             </button>
 
             <button
@@ -495,7 +495,7 @@ export default function ChatView({
               <span className="flex-1 text-left">
                 {channel.archived ? "Unarchive conversation" : "Archive conversation"}
               </span>
-              <span className="text-[11px] text-zinc-400">{channel.archived ? "Shown" : "Hidden"}</span>
+              <span className="text-[11px] text-zinc-500 dark:text-zinc-400">{channel.archived ? "Shown" : "Hidden"}</span>
             </button>
 
             {channel.isGroup && canModerateOthers && (
@@ -505,7 +505,7 @@ export default function ChatView({
                 </h4>
                 {reportsError && <p className="mt-2 text-xs text-red-600">{reportsError}</p>}
                 {reports.length === 0 && !reportsError && (
-                  <p className="mt-2 text-[13px] text-zinc-400">Nothing reported. Nice.</p>
+                  <p className="mt-2 text-[13px] text-zinc-500 dark:text-zinc-400">Nothing reported. Nice.</p>
                 )}
                 <div className="mt-2 space-y-2">
                   {reports.map((r) => (
@@ -607,7 +607,7 @@ export default function ChatView({
                         <Crown size={12} /> Admin
                       </span>
                     )}
-                    {m.id === meId && <span className="shrink-0 text-[11px] text-zinc-400">you</span>}
+                    {m.id === meId && <span className="shrink-0 text-[11px] text-zinc-500 dark:text-zinc-400">you</span>}
                     {channel.isGroup && iAmAdmin && m.id !== meId && (
                       <span className="ml-auto hidden shrink-0 items-center gap-1 group-hover/member:flex">
                         <button
@@ -665,7 +665,7 @@ export default function ChatView({
                   ))}
                 </div>
                 {!iAmAdmin && (
-                  <p className="mt-1.5 text-[11px] text-zinc-400">
+                  <p className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
                     {inviteLocked ? "Only admins can add members." : "Anyone in this group can add members."}
                   </p>
                 )}
