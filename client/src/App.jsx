@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { BrowserRouter, Routes, Route, useNavigate, useParams } from "react-router-dom";
 import { MessageCircleHeart } from "lucide-react";
 import { useAuth } from "./context/AuthContext.jsx";
 import { SocketProvider, useSocket } from "./context/SocketContext.jsx";
@@ -38,7 +39,10 @@ function reconcileList(list, real) {
 function Shell() {
   const { user, loading } = useAuth();
   const { socket, connected } = useSocket() ?? {};
+  const navigate = useNavigate();
+  const { channelId: urlChannelId } = useParams();
   const [channels, setChannels] = useState([]);
+  const [channelsLoaded, setChannelsLoaded] = useState(false);
   const [users, setUsers] = useState([]);
   const [presence, setPresence] = useState({});
   const [activeId, setActiveId] = useState(null);
@@ -86,6 +90,7 @@ function Shell() {
           new Date(a.lastMessage?.createdAt ?? a.createdAt ?? 0)
       );
       setChannels(channels);
+      setChannelsLoaded(true);
       // seed presence from payload
       setPresence((prev) => {
         const next = { ...prev };
@@ -370,7 +375,8 @@ function Shell() {
     };
   }, [socket, user?.id, refreshChannels, refreshUsers]);
 
-  const selectChannel = useCallback((id) => {
+  // apply a channel open to the UI state (badge clear + unread anchor)
+  const openChannel = useCallback((id) => {
     setActiveId(id);
     setChannels((prev) => prev.map((c) => (c.id === id ? { ...c, unread: 0 } : c)));
     // capture the unread anchor before mark-read wipes the counts
@@ -379,6 +385,21 @@ function Shell() {
       c && (c.unread ?? 0) > 0 && c.firstUnreadId ? { channelId: id, messageId: c.firstUnreadId, count: c.unread } : null
     );
   }, []);
+
+  // URL → state: deep links, refresh, and the Back/Forward buttons all
+  // resolve through here. Selecting a chat is a navigation (selectChannel).
+  useEffect(() => {
+    if (!user || !channelsLoaded) return;
+    if (!urlChannelId) {
+      setActiveId(null);
+      return;
+    }
+    if (channelsRef.current.some((c) => c.id === urlChannelId)) openChannel(urlChannelId);
+    else navigate("/", { replace: true }); // not one of our conversations
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, channelsLoaded, urlChannelId]);
+
+  const selectChannel = useCallback((id) => navigate(id ? `/c/${id}` : "/"), [navigate]);
 
   // ---- history paging: fetch the page older than the first loaded message ----
   const loadOlder = useCallback(async (channelId, before) => {
@@ -754,7 +775,7 @@ function Shell() {
           typingUsers={typingUsers}
           presence={presence}
           connected={connected}
-          onBack={() => setActiveId(null)}
+          onBack={() => selectChannel(null)}
           onEdit={handleEdit}
           onDelete={handleDelete}
           onToggleReaction={handleToggleReaction}
@@ -794,7 +815,12 @@ export default function App() {
   return (
     <div className="h-screen w-screen overflow-hidden supports-[height:100dvh]:h-[100dvh]">
       <SocketProvider>
-        <Shell />
+        <BrowserRouter>
+          <Routes>
+            <Route path="/c/:channelId" element={<Shell />} />
+            <Route path="*" element={<Shell />} />
+          </Routes>
+        </BrowserRouter>
       </SocketProvider>
     </div>
   );
