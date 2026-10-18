@@ -3,7 +3,7 @@ import { prisma } from "../prisma.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { refreshFullyRead, grantHistoryReceipts } from "../receipts.js";
 import { deliverToChannel, getUserSocketIds } from "../fanout.js";
-import { removeUploadFile } from "../uploads.js";
+import { removeUploadFile, resolveUploadUrl } from "../uploads.js";
 
 const router = Router();
 router.use(authMiddleware);
@@ -28,6 +28,7 @@ function channelDTO(c, meId) {
     onlyAdminsCanAdd: c.onlyAdminsCanAdd ?? false,
     muted: mine?.muted ?? false,
     archived: mine?.archived ?? false,
+    imageUrl: c.imageUrl ?? null,
     mentions: 0, // unread "mentions you" count — filled in by the list route
     createdAt: c.createdAt,
     peer,
@@ -242,6 +243,32 @@ router.patch("/:channelId", async (req, res) => {
     const mine = await myMembership(meId, channelId);
     if (mine?.role !== "ADMIN") return res.status(403).json({ error: "Only admins can change this." });
     data.onlyAdminsCanAdd = !!req.body.onlyAdminsCanAdd;
+  }
+  if (req.body?.imageUrl !== undefined) {
+    // group rooms only (DMs show the peer's avatar); group admins or server
+    // admins decide the room's face
+    const chan = await prisma.channel.findUnique({ where: { id: channelId }, select: { isGroup: true } });
+    if (!chan?.isGroup) return res.status(400).json({ error: "Only group rooms have an image." });
+    const [mine, me] = await Promise.all([
+      myMembership(meId, channelId),
+      prisma.user.findUnique({ where: { id: meId }, select: { isAdmin: true } }),
+    ]);
+    if (mine?.role !== "ADMIN" && !me?.isAdmin) {
+      return res.status(403).json({ error: "Only admins can change the room image." });
+    }
+    const raw = req.body.imageUrl;
+    if (raw === null || raw === "") {
+      data.imageUrl = null;
+    } else {
+      // must be a file WE stored — never trust a raw path (same rule as avatars)
+      const filename = resolveUploadUrl(raw);
+      if (!filename) return res.status(400).json({ error: "Upload the image first." });
+      // uploads also accept PDFs/text — a room image must actually render
+      if (!/\.(png|jpe?g|gif|webp)$/i.test(filename)) {
+        return res.status(400).json({ error: "Room images must be PNG, JPG, GIF or WebP." });
+      }
+      data.imageUrl = `/uploads/${filename}`;
+    }
   }
   if (Object.keys(data).length === 0) return res.status(400).json({ error: "Nothing to update." });
   await prisma.channel.update({ where: { id: channelId }, data });

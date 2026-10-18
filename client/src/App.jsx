@@ -798,6 +798,23 @@ function Shell() {
     [refreshChannels]
   );
 
+  // group avatar: file → upload → attach; null → remove. Validation errors
+  // throw so the info panel shows them inline.
+  const handleSetChannelImage = useCallback(
+    async (channelId, file) => {
+      let imageUrl = null;
+      if (file) {
+        if (!file.type?.startsWith("image/")) throw new Error("Pick an image file (PNG, JPG, GIF or WebP).");
+        if (file.size > 10 * 1024 * 1024) throw new Error("Images max 10 MB.");
+        const { attachment } = await api.upload(file);
+        imageUrl = attachment.url;
+      }
+      await api.setChannelSettings(channelId, { imageUrl });
+      await refreshChannels(); // live broadcast covers the rest
+    },
+    [refreshChannels]
+  );
+
   const handleAddMembers = useCallback(
     async (channelId, memberIds) => {
       await api.addMembers(channelId, memberIds);
@@ -955,6 +972,7 @@ function Shell() {
           onDiscard={handleDiscard}
           users={users}
           onRename={handleRename}
+          onSetImage={handleSetChannelImage}
           onAddMembers={handleAddMembers}
           onRemoveMember={handleRemoveMember}
           onToggleInvitePolicy={handleToggleInvitePolicy}

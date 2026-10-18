@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Hash,
+  Camera,
   PanelRight,
   ArrowLeft,
   Pencil,
@@ -20,6 +20,7 @@ import {
   ArchiveRestore,
 } from "lucide-react";
 import MessageList, { ReadFooter } from "./MessageList.jsx";
+import ChannelAvatar from "./ChannelAvatar.jsx";
 import MessageInput from "./MessageInput.jsx";
 import { lastSeenText } from "./MessageBubble.jsx";
 import Avatar from "./Avatar.jsx";
@@ -62,6 +63,7 @@ export default function ChatView({
   onToggleInvitePolicy,
   onMakeAdmin,
   onDismissAdmin,
+  onSetImage,
 }) {
   const [showInfo, setShowInfo] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -80,6 +82,7 @@ export default function ChatView({
   const [reports, setReports] = useState([]); // open reports on this group
   const [reportsError, setReportsError] = useState("");
   const inputApiRef = useRef(null); // staged-file target for the drop zone
+  const imgInputRef = useRef(null); // group-avatar file picker
   const [dragging, setDragging] = useState(false);
 
   function onDrop(e) {
@@ -271,9 +274,7 @@ export default function ChatView({
             <ArrowLeft size={21} />
           </button>
           {channel.isGroup ? (
-            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300">
-              <Hash size={20} />
-            </span>
+            <ChannelAvatar channel={channel} size={40} />
           ) : (
             <Avatar user={peer ?? { username: channel.name }} online={online} size={40} />
           )}
@@ -458,17 +459,50 @@ export default function ChatView({
 
             <div className="mt-3 flex items-center gap-3 rounded-2xl border border-zinc-100 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-800/50">
               {channel.isGroup ? (
-                <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300">
-                  <Hash size={20} />
-                </span>
+                <div className="relative shrink-0">
+                  <ChannelAvatar channel={channel} size={44} />
+                  {canModerateOthers && (
+                    <>
+                      <button
+                        type="button"
+                        title="Change room image"
+                        aria-label="Change room image"
+                        disabled={busy === "image"}
+                        onClick={() => imgInputRef.current?.click()}
+                        className="absolute -bottom-1 -right-1 grid h-[19px] w-[19px] place-items-center rounded-full bg-indigo-600 text-white shadow transition hover:bg-indigo-500 disabled:opacity-60"
+                      >
+                        <Camera size={11} />
+                      </button>
+                      <input
+                        ref={imgInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/gif,image/webp"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = ""; // allow re-picking the same file
+                          if (file) run("image", () => onSetImage(channel.id, file));
+                        }}
+                      />
+                    </>
+                  )}
+                </div>
               ) : (
                 <Avatar user={peer ?? { username: channel.name }} size={44} />
               )}
               <div className="min-w-0">
-                <p className="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-50">
-                  {channel.isGroup ? channel.name : channel.name}
-                </p>
+                <p className="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-50">{channel.name}</p>
                 <p className="truncate text-xs text-zinc-500 dark:text-zinc-400">{subtitle}</p>
+                {channel.isGroup && canModerateOthers && channel.imageUrl && (
+                  <button
+                    type="button"
+                    disabled={busy === "image"}
+                    onClick={() => run("image", () => onSetImage(channel.id, null))}
+                    className="mt-0.5 text-[11px] font-medium text-indigo-600 transition hover:underline disabled:opacity-60 dark:text-indigo-300"
+                  >
+                    {busy === "image" ? "Removing…" : "Remove room image"}
+                  </button>
+                )}
               </div>
             </div>
 

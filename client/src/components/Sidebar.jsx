@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Search,
-  Hash,
   Plus,
   MessageSquarePlus,
   LogOut,
@@ -25,6 +24,7 @@ import {
 import { useAuth } from "../context/AuthContext.jsx";
 import { listStamp, timeAgo } from "./MessageBubble.jsx";
 import Avatar from "./Avatar.jsx";
+import ChannelAvatar from "./ChannelAvatar.jsx";
 import { api } from "../api.js";
 import { isMuted, setMuted } from "../lib/sound.js";
 import { isDark, setTheme } from "../lib/theme.js";
@@ -478,9 +478,7 @@ export default function Sidebar({
                 className="flex w-full items-start gap-2.5 rounded-xl px-3 py-2 text-left transition hover:bg-zinc-100/80 active:bg-zinc-100 dark:hover:bg-zinc-800 dark:active:bg-zinc-800"
               >
                 {c?.isGroup ? (
-                  <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300">
-                    <Hash size={15} />
-                  </span>
+                  <ChannelAvatar channel={c} size={32} />
                 ) : (
                   <Avatar user={m.sender ?? { username: "?" }} size={32} />
                 )}
@@ -547,15 +545,13 @@ export default function Sidebar({
               }`}
             >
               {c.isGroup ? (
-                <span
-                  className={`grid h-11 w-11 shrink-0 place-items-center rounded-2xl ${
-                    active
-                      ? "bg-white/15 text-white dark:bg-zinc-900/10 dark:text-zinc-900"
-                      : "bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300"
-                  }`}
-                >
-                  <Hash size={20} />
-                </span>
+                <ChannelAvatar
+                  channel={c}
+                  size={44}
+                  tileClass={
+                    active ? "bg-white/15 text-white dark:bg-zinc-900/10 dark:text-zinc-900" : ""
+                  }
+                />
               ) : (
                 <Avatar user={c.peer ?? { username: c.name }} online={isOnline(c)} size={44} />
               )}

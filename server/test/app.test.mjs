@@ -6,10 +6,13 @@ import "dotenv/config";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "module";
+import fsp from "fs/promises";
+import path from "path";
 import express from "express";
 import http from "http";
 import { Server } from "socket.io";
 import { prisma } from "../src/prisma.js";
+import { UPLOAD_DIR, sweepOrphanUploads } from "../src/uploads.js";
 import authRoutes from "../src/routes/auth.js";
 import channelRoutes from "../src/routes/channels.js";
 import messageRoutes from "../src/routes/messages.js";
@@ -296,6 +299,90 @@ test("mentions: resolved against members, counted until read, alert through mute
   await api(`/api/messages/${channel.id}/read`, { method: "POST", token: tokB });
   const after = (await api("/api/channels", { token: tokB })).channels.find((c) => c.id === channel.id);
   assert.equal(after.mentions, 0, "reading the chat clears the mention badge");
+  assert.ok(userA.id && userB.id);
+});
+
+test("group avatars: admin-gated, groups only, on-disk files only", async () => {
+  const { token: tokA, user: userA } = await signup(`t_gav_${stamp()}`);
+  const { token: tokB, user: userB } = await signup(`t_gavb_${stamp()}`);
+  const { channel } = await api("/api/channels/group", {
+    method: "POST",
+    body: { name: `room_${stamp()}`, memberIds: [userB.id] },
+    token: tokA,
+  });
+  const dm = await api("/api/channels/dm", { method: "POST", body: { userId: userB.id }, token: tokA });
+
+  // resolveUploadUrl stats the disk — plant a real file for the test
+  const fname = `tst_gav_${stamp()}.png`;
+  await fsp.writeFile(path.join(UPLOAD_DIR, fname), Buffer.from("png"));
+  try {
+    const set = await api(`/api/channels/${channel.id}`, { method: "PATCH", body: { imageUrl: `/uploads/${fname}` }, token: tokA });
+    assert.equal(set.channel.imageUrl, `/uploads/${fname}`, "admin sets the room image");
+
+    const forB = (await api("/api/channels", { token: tokB })).channels.find((c) => c.id === channel.id);
+    assert.equal(forB.imageUrl, `/uploads/${fname}`, "members see it in the sidebar DTO");
+
+    await assert.rejects(
+      () => api(`/api/channels/${channel.id}`, { method: "PATCH", body: { imageUrl: null }, token: tokB }),
+      /403/,
+      "plain members can't change the room image"
+    );
+    await assert.rejects(
+      () => api(`/api/channels/${dm.channel.id}`, { method: "PATCH", body: { imageUrl: `/uploads/${fname}` }, token: tokA }),
+      /40[03]/,
+      "DMs refuse room images"
+    );
+    await assert.rejects(
+      () => api(`/api/channels/${channel.id}`, { method: "PATCH", body: { imageUrl: "/uploads/never-uploaded.png" }, token: tokA }),
+      /400/,
+      "files that don't exist on disk are refused"
+    );
+
+    const cleared = await api(`/api/channels/${channel.id}`, { method: "PATCH", body: { imageUrl: null }, token: tokA });
+    assert.equal(cleared.channel.imageUrl, null, "admin removes it again");
+  } finally {
+    await fsp.unlink(path.join(UPLOAD_DIR, fname)).catch(() => {});
+  }
+  assert.ok(userA.id && userB.id);
+});
+
+test("boot sweep: reference union covers avatars AND room images; repairs broken rows", async () => {
+  const { token: tokA, user: userA } = await signup(`t_swp_${stamp()}`);
+  const { user: userB } = await signup(`t_swpb_${stamp()}`);
+  const { channel } = await api("/api/channels/group", {
+    method: "POST",
+    body: { name: `sweep_${stamp()}`, memberIds: [userB.id] },
+    token: tokA,
+  });
+
+  const liveImg = `tst_swp_img_${stamp()}.png`; // referenced by a room → must survive
+  const liveAva = `tst_swp_ava_${stamp()}.png`; // referenced by an avatar → must survive
+  const orphan = `tst_swp_orphan_${stamp()}.png`; // referenced by nothing → must go
+  for (const f of [liveImg, liveAva, orphan]) await fsp.writeFile(path.join(UPLOAD_DIR, f), Buffer.from("x"));
+  const exists = async (f) => {
+    try { await fsp.stat(path.join(UPLOAD_DIR, f)); return true; } catch { return false; }
+  };
+  try {
+    await prisma.channel.update({ where: { id: channel.id }, data: { imageUrl: `/uploads/${liveImg}` } });
+    await prisma.user.update({ where: { id: userA.id }, data: { avatarUrl: `/uploads/${liveAva}` } });
+
+    const first = await sweepOrphanUploads(prisma, { minAgeMs: 0 });
+    assert.ok(first.removed >= 1, "unreferenced file is swept");
+    assert.ok(await exists(orphan) === false, "orphan file actually deleted");
+    assert.ok(await exists(liveImg), "room image referenced by a Channel row must survive");
+    assert.ok(await exists(liveAva), "avatar referenced by a User row must survive");
+
+    // a row whose file already vanished is nulled, not left broken
+    await prisma.channel.update({ where: { id: channel.id }, data: { imageUrl: "/uploads/tst_swp_gone.png" } });
+    const second = await sweepOrphanUploads(prisma, { minAgeMs: 0 });
+    assert.ok(second.repaired >= 1, "broken image row counted as repaired");
+    const after = await prisma.channel.findUnique({ where: { id: channel.id }, select: { imageUrl: true } });
+    assert.equal(after.imageUrl, null, "broken room-image row falls back to the # tile");
+  } finally {
+    for (const f of [liveImg, liveAva, orphan]) await fsp.unlink(path.join(UPLOAD_DIR, f)).catch(() => {});
+    await prisma.user.update({ where: { id: userA.id }, data: { avatarUrl: null } }).catch(() => {});
+    await prisma.channel.update({ where: { id: channel.id }, data: { imageUrl: null } }).catch(() => {});
+  }
   assert.ok(userA.id && userB.id);
 });
 

@@ -72,17 +72,17 @@ export function removeUploadFile(url) {
 }
 
 // Boot sweep: delete files no DB row references anymore (crashed deletes,
-// stray copies, replaced avatars). Files younger than minAgeMs are skipped
-// so an in-flight send can't lose its upload to a restart race.
+// stray copies, replaced avatars/room images). Files younger than minAgeMs
+// are skipped so an in-flight send can't lose its upload to a restart race.
 //
 // Reference sources must cover EVERY table storing /uploads/ URLs — message
-// attachments AND user avatars. Missing either class means the sweep
-// silently deletes live files (an earlier version ate avatar images because
-// only Attachment rows were counted).
+// attachments, user avatars, AND group-room images. Missing any class means
+// the sweep silently deletes live files (an earlier version ate avatar
+// images because only Attachment rows were counted).
 //
-// Returns { removed, repaired }: `repaired` counts avatar rows whose file
-// had already vanished — they're nulled so the UI falls back to the
-// initials tile instead of rendering a permanently broken image.
+// Returns { removed, repaired }: `repaired` counts avatar/image rows whose
+// file had already vanished — they're nulled so the UI falls back to the
+// initials / hash tile instead of rendering a permanently broken image.
 export async function sweepOrphanUploads(prisma, { minAgeMs = 60 * 60 * 1000 } = {}) {
   const fsp = await import("fs/promises");
   let files;
@@ -92,25 +92,36 @@ export async function sweepOrphanUploads(prisma, { minAgeMs = 60 * 60 * 1000 } =
     return { removed: 0, repaired: 0 }; // dir unreadable → change nothing
   }
 
-  const [attRows, avatarRows] = await Promise.all([
+  const [attRows, avatarRows, channelRows] = await Promise.all([
     prisma.attachment.findMany({ select: { url: true } }),
     prisma.user.findMany({ where: { avatarUrl: { not: null } }, select: { id: true, avatarUrl: true } }),
+    prisma.channel.findMany({ where: { imageUrl: { not: null } }, select: { id: true, imageUrl: true } }),
   ]);
   const referenced = new Set(
-    [...attRows.map((r) => r.url), ...avatarRows.map((r) => r.avatarUrl)]
+    [...attRows.map((r) => r.url), ...avatarRows.map((r) => r.avatarUrl), ...channelRows.map((r) => r.imageUrl)]
       .filter((u) => typeof u === "string" && u.startsWith("/uploads/"))
       .map((u) => path.basename(u))
   );
 
-  // self-heal: avatar rows pointing at files that are already gone
+  // self-heal: image rows pointing at files that are already gone
+  const orphans = [
+    ...avatarRows.map((r) => ({
+      url: r.avatarUrl,
+      clear: () => prisma.user.update({ where: { id: r.id }, data: { avatarUrl: null } }),
+    })),
+    ...channelRows.map((r) => ({
+      url: r.imageUrl,
+      clear: () => prisma.channel.update({ where: { id: r.id }, data: { imageUrl: null } }),
+    })),
+  ];
   let repaired = 0;
-  for (const row of avatarRows) {
-    const filename = path.basename(row.avatarUrl);
+  for (const o of orphans) {
+    const filename = path.basename(o.url);
     if (!filename) continue;
     try {
       await fsp.stat(path.join(UPLOAD_DIR, filename));
     } catch {
-      await prisma.user.update({ where: { id: row.id }, data: { avatarUrl: null } }).catch(() => {});
+      await o.clear().catch(() => {});
       repaired++;
     }
   }

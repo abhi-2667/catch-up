@@ -63,6 +63,8 @@ model Channel {
   isGroup   Boolean         @default(false)
   // when true, only admins can add members (default: everyone can)
   onlyAdminsCanAdd Boolean    @default(false)
+  // group rooms may carry an uploaded picture (/uploads/... url)
+  imageUrl  String?
   createdAt DateTime        @default(now())
 
   members   ChannelMember[]
