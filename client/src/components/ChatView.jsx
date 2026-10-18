@@ -285,9 +285,6 @@ export default function ChatView({
               {channel.isGroup ? channel.name : channel.name}
             </h2>
             <p className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
-              {!channel.isGroup && (
-                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${online ? "bg-emerald-500" : "bg-zinc-300 dark:bg-zinc-600"}`} />
-              )}
               {typingUsers.length > 0 ? (
                 <span className="truncate font-medium text-indigo-600 dark:text-indigo-400">
                   {typingUsers.join(", ")} typing…
