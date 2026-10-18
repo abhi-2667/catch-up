@@ -16,6 +16,8 @@ import {
   ChevronDown,
   Volume2,
   VolumeX,
+  Archive,
+  ArchiveRestore,
 } from "lucide-react";
 import MessageList, { ReadFooter } from "./MessageList.jsx";
 import MessageInput from "./MessageInput.jsx";
@@ -49,6 +51,7 @@ export default function ChatView({
   onOpenImage,
   onOpenProfile,
   onToggleMute,
+  onToggleArchive,
   meIsAdmin = false,
   onReport,
   users = [],
@@ -482,6 +485,17 @@ export default function ChatView({
                 {channel.muted ? "Notifications muted" : "Mute notifications"}
               </span>
               <span className="text-[11px] text-zinc-400">{channel.muted ? "On" : "Off"}</span>
+            </button>
+
+            <button
+              onClick={() => onToggleArchive?.(channel.id, !channel.archived)}
+              className="mt-1.5 flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-[13px] font-medium text-zinc-700 transition hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              {channel.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}
+              <span className="flex-1 text-left">
+                {channel.archived ? "Unarchive conversation" : "Archive conversation"}
+              </span>
+              <span className="text-[11px] text-zinc-400">{channel.archived ? "Shown" : "Hidden"}</span>
             </button>
 
             {channel.isGroup && canModerateOthers && (

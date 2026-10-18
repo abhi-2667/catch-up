@@ -289,7 +289,7 @@ function Shell() {
     const onChannelRemoved = ({ channelId } = {}) => {
       if (!channelId) return;
       socket.emit("leave_room", channelId);
-      if (activeIdRef.current === channelId) setActiveId(null);
+      if (activeIdRef.current === channelId) selectChannel(null);
       setMessagesByChannel((prev) => {
         if (!prev[channelId]) return prev;
         const next = { ...prev };
@@ -387,7 +387,7 @@ function Shell() {
       socket.off("channel:removed", onChannelRemoved);
       socket.off("connect", onConnect);
     };
-  }, [socket, user?.id, refreshChannels, refreshUsers]);
+  }, [socket, user?.id, refreshChannels, refreshUsers, selectChannel]);
 
   // apply a channel open to the UI state (badge clear + unread anchor)
   const openChannel = useCallback((id) => {
@@ -679,6 +679,35 @@ function Shell() {
     }
   }, []);
 
+  const handleToggleArchive = useCallback(async (channelId, archived) => {
+    // optimistic — archive hides the row in my sidebar only
+    setChannels((prev) => prev.map((c) => (c.id === channelId ? { ...c, archived } : c)));
+    try {
+      await api.setChannelSettings(channelId, { archived });
+    } catch (e) {
+      setChannels((prev) => prev.map((c) => (c.id === channelId ? { ...c, archived: !archived } : c)));
+      toast(e.message || "Couldn't update archive", "error");
+    }
+  }, []);
+
+  const handleDeleteChannel = useCallback(
+    async (channelId) => {
+      const c = channelsRef.current.find((x) => x.id === channelId);
+      if (!c || c.isGroup) return; // groups leave, they don't get deleted
+      if (!window.confirm(`Delete your conversation with ${c.name}? This removes it for both of you.`)) return;
+      try {
+        await api.deleteChannel(channelId);
+        // live cleanup also arrives via channel:removed; do it locally too
+        setChannels((prev) => prev.filter((x) => x.id !== channelId));
+        if (activeIdRef.current === channelId) selectChannel(null);
+        toast("Conversation deleted", "success");
+      } catch (e) {
+        toast(e.message || "Couldn't delete the conversation", "error");
+      }
+    },
+    [selectChannel]
+  );
+
   const handleRetry = useCallback(
     async (msg) => {
       const { clientId, channelId, content, attachment } = msg;
@@ -840,6 +869,8 @@ function Shell() {
           onToggleMute={handleToggleMute}
           blockedUsers={blockedUsers}
           onUnblock={(peerId) => handleToggleBlock(peerId, false)}
+          onToggleArchive={handleToggleArchive}
+          onDeleteChannel={handleDeleteChannel}
           users={users}
           presence={presence}
           connected={connected}
@@ -882,6 +913,7 @@ function Shell() {
           onRemoveMember={handleRemoveMember}
           onToggleInvitePolicy={handleToggleInvitePolicy}
           onToggleMute={handleToggleMute}
+          onToggleArchive={handleToggleArchive}
           onMakeAdmin={handleMakeAdmin}
           onDismissAdmin={handleDismissAdmin}
         />

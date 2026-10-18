@@ -2,7 +2,8 @@ import { Router } from "express";
 import { prisma } from "../prisma.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { refreshFullyRead, grantHistoryReceipts } from "../receipts.js";
-import { deliverToChannel } from "../fanout.js";
+import { deliverToChannel, getUserSocketIds } from "../fanout.js";
+import { removeUploadFile } from "../uploads.js";
 
 const router = Router();
 router.use(authMiddleware);
@@ -26,6 +27,7 @@ function channelDTO(c, meId) {
     isGroup: c.isGroup,
     onlyAdminsCanAdd: c.onlyAdminsCanAdd ?? false,
     muted: mine?.muted ?? false,
+    archived: mine?.archived ?? false,
     createdAt: c.createdAt,
     peer,
     members: c.members.map((m) => ({ ...m.user, role: m.role })),
@@ -196,17 +198,20 @@ async function loadDTO(channelId, meId) {
 }
 
 // PATCH /api/channels/:channelId — group settings.
-// { muted } any member, any channel type (personal notification switch).
+// { muted, archived } any member, any channel type (personal switches).
 // { name } any member; { onlyAdminsCanAdd } admins only.
 router.patch("/:channelId", async (req, res) => {
   const meId = req.user.id;
   const { channelId } = req.params;
-  // personal setting first — mute applies to DMs too, needs no admin gate,
-  // and must never be broadcast (it's only meaningful to one member)
-  if (req.body?.muted !== undefined) {
+  // personal settings first — mute/archive apply to DMs too, need no admin
+  // gate, and must never be broadcast (they're only meaningful to one member)
+  if (req.body?.muted !== undefined || req.body?.archived !== undefined) {
     const mine = await myMembership(meId, channelId);
     if (!mine) return res.status(403).json({ error: "Not a member." });
-    await prisma.channelMember.update({ where: { id: mine.id }, data: { muted: !!req.body.muted } });
+    const data = {};
+    if (req.body.muted !== undefined) data.muted = !!req.body.muted;
+    if (req.body.archived !== undefined) data.archived = !!req.body.archived;
+    await prisma.channelMember.update({ where: { id: mine.id }, data });
     return res.json({ channel: await loadDTO(channelId, meId) });
   }
   const gate = await requireGroupMember(meId, channelId);
@@ -296,6 +301,40 @@ router.delete("/:channelId/members/:userId", async (req, res) => {
   const channel = await loadDTO(channelId, meId);
   await deliverToChannel(io, channelId, "channel:updated", { channel });
   res.json({ channel, removed: userId, left: userId === meId });
+});
+
+// DELETE /api/channels/:channelId — destroy a DM for BOTH participants.
+// (A one-sided DM is a broken artifact; groups use member-removal/leave.)
+router.delete("/:channelId", async (req, res) => {
+  const meId = req.user.id;
+  const { channelId } = req.params;
+  const channel = await prisma.channel.findUnique({
+    where: { id: channelId },
+    include: { members: { select: { userId: true } } },
+  });
+  if (!channel) return res.status(404).json({ error: "Channel not found." });
+  if (channel.isGroup) return res.status(400).json({ error: "Groups can't be deleted — leave instead." });
+  if (!channel.members.some((m) => m.userId === meId)) return res.status(403).json({ error: "Not a member." });
+  const memberIds = channel.members.map((m) => m.userId);
+  // collect stored files before the cascade wipes the rows
+  const msgs = await prisma.message.findMany({
+    where: { channelId },
+    select: { attachment: { select: { url: true } } },
+  });
+  const files = msgs.map((m) => m.attachment?.url).filter(Boolean);
+  await prisma.message.updateMany({ where: { channelId }, data: { replyToId: null } });
+  // cascade removes messages, receipts, reactions, attachments, reports,
+  // and memberships
+  await prisma.channel.delete({ where: { id: channelId } });
+  for (const url of files) removeUploadFile(url);
+  // tell both sides live — members are gone, so hit personal rooms directly
+  const io = getIo(req);
+  if (io) {
+    for (const uid of memberIds) {
+      for (const sid of getUserSocketIds(uid)) io.to(sid).emit("channel:removed", { channelId });
+    }
+  }
+  res.json({ ok: true });
 });
 
 // POST /api/channels/:channelId/admins — promote a member { userId } (admins only)

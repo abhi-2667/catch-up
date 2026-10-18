@@ -74,6 +74,7 @@ model ChannelMember {
   channelId String
   role      String  @default("MEMBER") // ADMIN or MEMBER (groups; DMs ignore)
   muted     Boolean @default(false) // per-user conversation mute (mine only)
+  archived  Boolean @default(false) // per-user sidebar archive (mine only)
   createdAt DateTime @default(now())
   user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
   channel   Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)

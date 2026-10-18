@@ -390,3 +390,35 @@ test("server admin: sees all reports and can delete any message", async () => {
   sB.close();
   assert.ok(userA.id && userB.id);
 });
+
+test("archive is personal; deleting a DM destroys it for both sides", async () => {
+  const { token: tokA, user: userA } = await signup(`t_arc_${stamp()}`);
+  const { token: tokB, user: userB } = await signup(`t_arcb_${stamp()}`);
+  const { token: tokC, user: userC } = await signup(`t_arcc_${stamp()}`);
+  const { channel } = await api("/api/channels/dm", { method: "POST", body: { userId: userB.id }, token: tokA });
+  // archive hides it in MY sidebar only
+  await api(`/api/channels/${channel.id}`, { method: "PATCH", body: { archived: true }, token: tokA });
+  const listA = await api("/api/channels", { token: tokA });
+  const listB = await api("/api/channels", { token: tokB });
+  assert.equal(listA.channels.find((c) => c.id === channel.id)?.archived, true, "archived for me");
+  assert.equal(listB.channels.find((c) => c.id === channel.id)?.archived, false, "peer's sidebar unaffected");
+  const sB = await connect(tokB);
+  await emitAck(sB, "send_message", { channelId: channel.id, content: "history here", clientId: "a1" });
+  // non-members can't nuke it; groups refuse deletion outright
+  await assert.rejects(api(`/api/channels/${channel.id}`, { method: "DELETE", token: tokC }), /403/);
+  const { channel: grp } = await api("/api/channels/group", {
+    method: "POST",
+    body: { name: `g_${stamp()}`, memberIds: [] },
+    token: tokA,
+  });
+  await assert.rejects(api(`/api/channels/${grp.id}`, { method: "DELETE", token: tokA }), /400/);
+  // A deletes the DM → it's gone for B too, messages and all
+  await api(`/api/channels/${channel.id}`, { method: "DELETE", token: tokA });
+  const afterA = await api("/api/channels", { token: tokA });
+  const afterB = await api("/api/channels", { token: tokB });
+  assert.equal(afterA.channels.some((c) => c.id === channel.id), false, "gone from my sidebar");
+  assert.equal(afterB.channels.some((c) => c.id === channel.id), false, "gone from the peer's sidebar");
+  await assert.rejects(api(`/api/messages/${channel.id}`, { token: tokB }), /403/, "history is inaccessible");
+  sB.close();
+  assert.ok(userA.id && userB.id && userC.id);
+});

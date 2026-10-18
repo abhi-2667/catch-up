@@ -38,6 +38,7 @@ export const api = {
   createGroup: (name, memberIds) => req("/api/channels/group", { method: "POST", body: { name, memberIds } }),
   renameChannel: (channelId, name) => req(`/api/channels/${channelId}`, { method: "PATCH", body: { name } }),
   setChannelSettings: (channelId, patch) => req(`/api/channels/${channelId}`, { method: "PATCH", body: patch }),
+  deleteChannel: (channelId) => req(`/api/channels/${channelId}`, { method: "DELETE" }),
   addMembers: (channelId, memberIds) => req(`/api/channels/${channelId}/members`, { method: "POST", body: { memberIds } }),
   removeMember: (channelId, userId) => req(`/api/channels/${channelId}/members/${userId}`, { method: "DELETE" }),
   makeAdmin: (channelId, userId) => req(`/api/channels/${channelId}/admins`, { method: "POST", body: { userId } }),

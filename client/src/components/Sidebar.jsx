@@ -18,6 +18,9 @@ import {
   Moon,
   Sun,
   Ban,
+  Archive,
+  ArchiveRestore,
+  ArrowLeft,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext.jsx";
 import { listStamp, timeAgo } from "./MessageBubble.jsx";
@@ -63,6 +66,8 @@ export default function Sidebar({
   onToggleMute,
   blockedUsers = [],
   onUnblock,
+  onToggleArchive,
+  onDeleteChannel,
   users,
   presence,
   connected,
@@ -75,6 +80,7 @@ export default function Sidebar({
   const [msgSearching, setMsgSearching] = useState(false);
   const [ctxMenu, setCtxMenu] = useState(null); // right-click menu { channelId, x, y }
   const [showBlocked, setShowBlocked] = useState(false);
+  const [showArchived, setShowArchived] = useState(false); // archived sidebar section
   const [showNew, setShowNew] = useState(false);
   const [userQuery, setUserQuery] = useState("");
   const [groupName, setGroupName] = useState("");
@@ -194,18 +200,23 @@ export default function Sidebar({
     return () => clearInterval(t);
   }, []);
 
+  // archived conversations live in their own section — everything else
+  // (counts, tabs, unread pill) is computed over the visible ones
+  const activeChannels = useMemo(() => channels.filter((c) => !c.archived), [channels]);
+  const archivedCount = channels.length - activeChannels.length;
+
   const counts = useMemo(
     () => ({
-      all: channels.length,
-      dms: channels.filter((c) => !c.isGroup).length,
-      groups: channels.filter((c) => c.isGroup).length,
-      unread: channels.reduce((n, c) => n + (c.unread ?? 0), 0),
+      all: activeChannels.length,
+      dms: activeChannels.filter((c) => !c.isGroup).length,
+      groups: activeChannels.filter((c) => c.isGroup).length,
+      unread: activeChannels.reduce((n, c) => n + (c.unread ?? 0), 0),
     }),
-    [channels]
+    [activeChannels]
   );
 
   const filtered = useMemo(() => {
-    let list = [...channels];
+    let list = channels.filter((c) => (showArchived ? c.archived : !c.archived));
     if (tab === "dms") list = list.filter((c) => !c.isGroup);
     if (tab === "groups") list = list.filter((c) => c.isGroup);
     const q = query.trim().toLowerCase();
@@ -226,7 +237,7 @@ export default function Sidebar({
         new Date(b.lastMessage?.createdAt ?? 0) - new Date(a.lastMessage?.createdAt ?? 0)
     );
     return list;
-  }, [channels, tab, query]);
+  }, [channels, tab, query, showArchived]);
 
   const matchingUsers = useMemo(() => {
     const q = userQuery.trim().toLowerCase();
@@ -470,6 +481,27 @@ export default function Sidebar({
             );
           })}
         </div>
+      )}
+
+      {/* archived section toggle */}
+      {(archivedCount > 0 || showArchived) && (
+        <button
+          onClick={() => setShowArchived((s) => !s)}
+          className="mx-2 mt-2 flex items-center gap-2 rounded-xl px-2.5 py-1.5 text-xs font-medium text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-800"
+        >
+          {showArchived ? (
+            <>
+              <ArrowLeft size={14} /> Back to chats
+            </>
+          ) : (
+            <>
+              <Archive size={14} /> Archived
+              <span className="rounded-full bg-zinc-100 px-1.5 text-[10px] tabular-nums dark:bg-zinc-800">
+                {archivedCount}
+              </span>
+            </>
+          )}
+        </button>
       )}
 
       {/* list */}
@@ -935,6 +967,32 @@ export default function Sidebar({
                   {c.muted ? <Volume2 size={16} /> : <VolumeX size={16} />}
                   {c.muted ? "Unmute" : "Mute"} notifications
                 </button>
+                <button
+                  role="menuitem"
+                  onClick={() => {
+                    onToggleArchive?.(c.id, !c.archived);
+                    setCtxMenu(null);
+                  }}
+                  className={item}
+                >
+                  {c.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}
+                  {c.archived ? "Unarchive" : "Archive"}
+                </button>
+                {!c.isGroup && (
+                  <>
+                    <div className="my-1 h-px bg-zinc-100 dark:bg-zinc-800" />
+                    <button
+                      role="menuitem"
+                      onClick={() => {
+                        onDeleteChannel?.(c.id);
+                        setCtxMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-sm text-red-600 hover:bg-red-50 dark:text-red-300 dark:hover:bg-red-500/10"
+                    >
+                      <Trash2 size={16} /> Delete conversation
+                    </button>
+                  </>
+                )}
               </div>
             </>
           );
