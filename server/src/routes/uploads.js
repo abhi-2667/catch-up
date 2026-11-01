@@ -1,9 +1,17 @@
 import { Router } from "express";
 import multer from "multer";
-import path from "path";
 import crypto from "crypto";
+import { prisma } from "../prisma.js";
 import { authMiddleware } from "../middleware/auth.js";
-import { UPLOAD_DIR, ALLOWED_MIMES, MAX_BYTES } from "../uploads.js";
+import {
+  UPLOAD_DIR,
+  ALLOWED_MIMES,
+  EXT_FOR_MIME,
+  MAX_BYTES,
+  sniffMime,
+  mimeMatches,
+  removeUploadFile,
+} from "../uploads.js";
 
 const router = Router();
 router.use(authMiddleware);
@@ -11,8 +19,9 @@ router.use(authMiddleware);
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, UPLOAD_DIR),
   filename: (_req, file, cb) => {
-    const rawExt = path.extname(file.originalname || "").toLowerCase().slice(0, 10);
-    const ext = rawExt.replace(/[^a-z0-9.]/g, "");
+    // extension comes from the allow-listed mime, never the user's filename
+    const ext = EXT_FOR_MIME.get(file.mimetype);
+    if (!ext) return cb(new Error(`File type not allowed: ${file.mimetype || "unknown"}`));
     cb(null, `${Date.now().toString(36)}_${crypto.randomBytes(8).toString("hex")}${ext}`);
   },
 });
@@ -28,18 +37,44 @@ const upload = multer({
 
 // POST /api/uploads — multipart { file } → { attachment }
 router.post("/", (req, res) => {
-  upload.single("file")(req, res, (err) => {
+  upload.single("file")(req, res, async (err) => {
     if (err) return res.status(400).json({ error: err.message });
     if (!req.file) return res.status(400).json({ error: "No file attached." });
     const f = req.file;
-    res.status(201).json({
-      attachment: {
-        url: `/uploads/${f.filename}`,
-        name: (f.originalname || "file").slice(0, 120),
-        mimeType: f.mimetype,
-        size: f.size,
-      },
-    });
+    if (!f.size) {
+      removeUploadFile(`/uploads/${f.filename}`);
+      return res.status(400).json({ error: "File is empty." });
+    }
+    try {
+      // The multipart Content-Type is client-controlled. Verify the bytes
+      // agree before accepting the file; otherwise a forged "image/png"
+      // could be arbitrary content behind a safe extension.
+      const actual = sniffMime(f.path);
+      if (!mimeMatches(f.mimetype, actual)) {
+        removeUploadFile(`/uploads/${f.filename}`);
+        return res.status(400).json({ error: "File content doesn't match its type." });
+      }
+      await prisma.upload.create({
+        data: {
+          filename: f.filename,
+          uploaderId: req.user.id,
+          mimeType: f.mimetype,
+          size: f.size,
+        },
+      });
+      res.status(201).json({
+        attachment: {
+          url: `/uploads/${f.filename}`,
+          name: (f.originalname || "file").slice(0, 120),
+          mimeType: f.mimetype,
+          size: f.size,
+        },
+      });
+    } catch (e) {
+      removeUploadFile(`/uploads/${f.filename}`);
+      console.error("upload failed", e);
+      res.status(500).json({ error: "Upload failed." });
+    }
   });
 });
 

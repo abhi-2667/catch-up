@@ -1,6 +1,7 @@
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
+import { prisma } from "./prisma.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -23,6 +24,57 @@ export const ALLOWED_MIMES = new Set([
   "application/zip",
 ]);
 
+// Store files under the extension of their VERIFIED mime type — never the
+// client's original filename. A forged `image/png` upload named "x.html"
+// would otherwise be served by express.static as executable HTML (stored
+// XSS), even though the multipart mime check passed.
+export const EXT_FOR_MIME = new Map([
+  ["image/jpeg", ".jpg"],
+  ["image/png", ".png"],
+  ["image/gif", ".gif"],
+  ["image/webp", ".webp"],
+  ["application/pdf", ".pdf"],
+  ["text/plain", ".txt"],
+  ["text/markdown", ".md"],
+  ["application/zip", ".zip"],
+]);
+export const MIME_FOR_EXT = new Map([...EXT_FOR_MIME].map(([mime, ext]) => [ext, mime]));
+
+// Best-effort magic-byte check. Multipart Content-Type is client-controlled,
+// so a file claiming image/png could really be HTML; the stored extension is
+// already safe, but rejecting the mismatch keeps bad files out entirely.
+export function sniffMime(absPath) {
+  let fd;
+  try {
+    fd = fs.openSync(absPath, "r");
+    const buf = Buffer.alloc(16);
+    const n = fs.readSync(fd, buf, 0, 16, 0);
+    if (n >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
+    if (n >= 4 && buf.subarray(0, 4).equals(Buffer.from([0x47, 0x49, 0x46, 0x38]))) return "image/gif";
+    if (n >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
+    if (n >= 12 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP") return "image/webp";
+    if (n >= 4 && buf.toString("ascii", 0, 4) === "%PDF") return "application/pdf";
+    if (n >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && (buf[2] === 0x03 || buf[2] === 0x05)) return "application/zip";
+    // text formats have no reliable magic; treat NUL-free bytes as text
+    if (!buf.subarray(0, n).includes(0)) return "text/plain";
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+// Does `declared` (from the multipart header) agree with the sniffed bytes?
+export function mimeMatches(declared, actual) {
+  if (!actual) return false;
+  if (declared === actual) return true;
+  // markdown is plain text on the wire
+  return (declared === "text/markdown" || declared === "text/plain") && actual === "text/plain";
+}
+
 // Resolve a client-supplied /uploads/ URL to a stored filename, or null if
 // forged (must be a file WE stored — never trust a raw path).
 export function resolveUploadUrl(url) {
@@ -44,10 +96,21 @@ export function resolveUploadUrl(url) {
 // can't point messages at arbitrary paths.
 export function toAttachmentRow(att) {
   if (!att || typeof att !== "object") return null;
-  const { url, name, mimeType, size } = att;
+  const { url, name } = att;
   const filename = resolveUploadUrl(url);
   if (!filename) return null;
-  if (typeof mimeType !== "string" || !ALLOWED_MIMES.has(mimeType)) return null;
+  // Trust the STORED file, not the client's metadata: the size comes from
+  // stat and the mime from the extension we assigned at upload time. A client
+  // can no longer claim a 1 KB PNG is a 10 MB ZIP.
+  const ext = path.extname(filename).toLowerCase();
+  const mimeType = MIME_FOR_EXT.get(ext);
+  if (!mimeType || !ALLOWED_MIMES.has(mimeType)) return null;
+  let size;
+  try {
+    size = fs.statSync(path.join(UPLOAD_DIR, filename)).size;
+  } catch {
+    return null;
+  }
   if (!Number.isInteger(size) || size <= 0 || size > MAX_BYTES) return null;
   return {
     url: `/uploads/${filename}`,
@@ -57,6 +120,39 @@ export function toAttachmentRow(att) {
   };
 }
 
+// /uploads is private. A requester may see a file when they uploaded it
+// (preview before send), when it is an avatar (directory-wide), or when it
+// belongs to a conversation they are an active member of. Membership is
+// checked at request time, so leaving/kicking revokes access immediately.
+export async function canAccessUpload(userId, filename, db = prisma) {
+  if (typeof filename !== "string" || !filename || filename.includes("..")) return false;
+  const url = `/uploads/${filename}`;
+  const [upload, attachment, avatar, channel] = await Promise.all([
+    db.upload.findUnique({ where: { filename }, select: { uploaderId: true } }),
+    db.attachment.findFirst({ where: { url }, select: { message: { select: { channelId: true } } } }),
+    db.user.findFirst({ where: { avatarUrl: url }, select: { id: true } }),
+    db.channel.findFirst({ where: { imageUrl: url }, select: { id: true } }),
+  ]);
+  if (upload?.uploaderId === userId) return true;
+  if (avatar) return true;
+  const channelId = attachment?.message?.channelId ?? channel?.id;
+  if (!channelId) return false;
+  const member = await db.channelMember.findUnique({
+    where: { userId_channelId: { userId, channelId } },
+    select: { hiddenAt: true },
+  });
+  return !!member && !member.hiddenAt;
+}
+
+// Setting an avatar/room image points a PUBLIC-ish row at a file. Without an
+// ownership check someone who merely knows a private filename could turn it
+// into their avatar and expose it to every signed-in user.
+export async function ownsUpload(userId, filename, db = prisma) {
+  if (typeof filename !== "string" || !filename || filename.includes("..")) return false;
+  const upload = await db.upload.findUnique({ where: { filename }, select: { uploaderId: true } });
+  return !!upload && upload.uploaderId === userId;
+}
+
 export function isImage(mimeType) {
   return typeof mimeType === "string" && mimeType.startsWith("image/");
 }
@@ -64,11 +160,20 @@ export function isImage(mimeType) {
 // Delete the stored file behind an attachment URL (best-effort — used when
 // a message is soft-deleted, so the bytes don't outlive the message).
 export function removeUploadFile(url) {
-  const filename = typeof url === "string" && url.startsWith("/uploads/") ? path.basename(url.slice(10)) : null;
+  // NOTE: "/uploads/".length is 9 — the old `slice(10)` dropped the first
+  // character of the filename, so deleted messages/channels never removed
+  // their bytes (they lingered until the next boot sweep).
+  const filename =
+    typeof url === "string" && url.startsWith("/uploads/")
+      ? path.basename(url.slice("/uploads/".length))
+      : null;
   if (!filename) return;
   try {
     fs.unlinkSync(path.join(UPLOAD_DIR, filename));
   } catch {}
+  // best-effort metadata cleanup (the file is already gone; a stale row just
+  // means the sweep has one more candidate to ignore)
+  prisma.upload.deleteMany({ where: { filename } }).catch(() => {});
 }
 
 // Boot sweep: delete files no DB row references anymore (crashed deletes,
@@ -92,16 +197,32 @@ export async function sweepOrphanUploads(prisma, { minAgeMs = 60 * 60 * 1000 } =
     return { removed: 0, repaired: 0 }; // dir unreadable → change nothing
   }
 
-  const [attRows, avatarRows, channelRows] = await Promise.all([
+  const [attRows, avatarRows, channelRows, uploadRows] = await Promise.all([
     prisma.attachment.findMany({ select: { url: true } }),
     prisma.user.findMany({ where: { avatarUrl: { not: null } }, select: { id: true, avatarUrl: true } }),
     prisma.channel.findMany({ where: { imageUrl: { not: null } }, select: { id: true, imageUrl: true } }),
+    prisma.upload.findMany({ select: { id: true, filename: true, createdAt: true } }),
   ]);
-  const referenced = new Set(
+  const persisted = new Set(
     [...attRows.map((r) => r.url), ...avatarRows.map((r) => r.avatarUrl), ...channelRows.map((r) => r.imageUrl)]
       .filter((u) => typeof u === "string" && u.startsWith("/uploads/"))
       .map((u) => path.basename(u))
   );
+  // A freshly uploaded file has an Upload row but no message/avatar/room yet
+  // (the client is still showing the preview). Keep those for 24h; after that
+  // the preview was abandoned, so drop the row and let the file sweep go.
+  const staleCutoff = Date.now() - 24 * 60 * 60 * 1000;
+  const stale = uploadRows.filter(
+    (u) => !persisted.has(u.filename) && new Date(u.createdAt).getTime() < staleCutoff
+  );
+  if (stale.length > 0) {
+    await prisma.upload.deleteMany({ where: { id: { in: stale.map((u) => u.id) } } }).catch(() => {});
+  }
+  const staleIds = new Set(stale.map((u) => u.id));
+  const referenced = new Set([
+    ...persisted,
+    ...uploadRows.filter((u) => !staleIds.has(u.id)).map((u) => u.filename),
+  ]);
 
   // self-heal: image rows pointing at files that are already gone
   const orphans = [

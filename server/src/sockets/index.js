@@ -1,15 +1,43 @@
 import { prisma } from "../prisma.js";
-import { verifyToken } from "../middleware/auth.js";
-import { toAttachmentRow, removeUploadFile } from "../uploads.js";
+import { verifyTokenWithSession, tokenFromCookieHeader } from "../middleware/auth.js";
+import { toAttachmentRow, removeUploadFile, ownsUpload } from "../uploads.js";
 import { markChannelRead } from "../receipts.js";
 import { addSocket, removeSocket, deliverToChannel, getOnlineUserIds } from "../fanout.js";
+import { canModerate, syncMentions, pollInclude, validatePoll, createPollForMessage } from "../messageOps.js";
+import { notifyNewMessage } from "../push.js";
+import { emitPresenceUpdate } from "../social.js";
+import {
+  parseSocket,
+  socketSendMessage,
+  socketEditMessage,
+  socketMessageId,
+  socketReaction,
+  socketChannel,
+  socketChannelCreated,
+} from "../validation.js";
 
 export { getOnlineUserIds };
+
+// Shared gate for every live path (join, react, read receipts, typing): am
+// I an ACTIVE member? A declined message request (hiddenAt) reads as "no" —
+// that thread is gone from my side entirely.
+async function activeMembership(userId, channelId) {
+  try {
+    const m = await prisma.channelMember.findUnique({
+      where: { userId_channelId: { userId, channelId } },
+      select: { hiddenAt: true },
+    });
+    return !!m && !m.hiddenAt;
+  } catch {
+    return false;
+  }
+}
 
 const messageInclude = {
   sender: { select: { id: true, username: true, avatarUrl: true } },
   reactions: { include: { user: { select: { id: true, username: true } } } },
   attachment: true,
+  poll: pollInclude,
   replyTo: {
     select: {
       id: true,
@@ -22,45 +50,7 @@ const messageInclude = {
   },
 };
 
-// ---- @mentions ------------------------------------------------------------
-// Tokens are resolved against the room's members at send time (case-
-// insensitive, sender excluded, unknown names ignored). The rows feed the
-// sidebar's "mentions you" count; a personal-room "mention" event lets the
-// client alert through a muted conversation.
-const MENTION_RE = /@([A-Za-z0-9_.-]{1,32})/g;
-
-function mentionedUsernames(text) {
-  const names = new Set();
-  for (const m of String(text ?? "").matchAll(MENTION_RE)) names.add(m[1].toLowerCase());
-  return names;
-}
-
-// Sync a message's Mention rows to its current text. Returns the users
-// NEWLY mentioned (not mentioned before this call) so the caller pings
-// exactly them — an edit that keeps the same mentions stays silent.
-async function syncMentions(messageId, channelId, senderId, text) {
-  const wanted = mentionedUsernames(text);
-  const before = await prisma.mention.findMany({ where: { messageId }, select: { userId: true } });
-  const beforeSet = new Set(before.map((r) => r.userId));
-  let targets = [];
-  if (wanted.size > 0) {
-    const members = await prisma.channelMember.findMany({
-      where: { channelId },
-      select: { userId: true, user: { select: { id: true, username: true } } },
-    });
-    targets = members.filter((m) => m.userId !== senderId && wanted.has((m.user.username ?? "").toLowerCase()));
-  }
-  const keep = targets.map((t) => t.userId);
-  // SQLite Prisma has no createMany(skipDuplicates) — but `fresh` already
-  // excludes rows that exist, so a plain createMany can't collide
-  const fresh = targets.filter((t) => !beforeSet.has(t.userId));
-  if (fresh.length > 0) {
-    await prisma.mention.createMany({ data: fresh.map((t) => ({ messageId, userId: t.userId })) });
-  }
-  // notIn [] matches every row — an edit that drops its mentions clears them
-  await prisma.mention.deleteMany({ where: { messageId, userId: { notIn: keep } } });
-  return fresh.map((t) => t.user);
-}
+// ---- @mentions: see src/messageOps.js (shared with the REST routes) -------
 
 // per-user send flood guard: bursts are fine, sustained flooding isn't.
 // (the REST rate limiter can't see socket traffic, so this is its twin)
@@ -83,21 +73,123 @@ function tooManySends(userId) {
   return over;
 }
 
+// Per-user, per-event flood guard for the cheap high-frequency events
+// (typing, reactions, read receipts, joins, room-created relays). The send
+// guard above is separate because a dropped message must get an ack error.
+const eventBuckets = new Map(); // `${userId}:${event}` -> [timestamps]
+function tooManyEvents(userId, event, max, windowMs) {
+  const now = Date.now();
+  if (eventBuckets.size > 5000) {
+    for (const [k, v] of eventBuckets) {
+      if (!v.length || now - v[v.length - 1] > windowMs * 10) eventBuckets.delete(k);
+    }
+  }
+  const key = `${userId}:${event}`;
+  const arr = (eventBuckets.get(key) ?? []).filter((t) => now - t < windowMs);
+  if (arr.length >= max) {
+    eventBuckets.set(key, arr);
+    return true;
+  }
+  arr.push(now);
+  eventBuckets.set(key, arr);
+  return false;
+}
+
+// ---- exact-once send dedupe -------------------------------------------
+// An ack can time out on the client even though the server committed the
+// message (slow disk, network blip). The client's Retry re-sends the SAME
+// clientId — without this, that retry stores a second copy. Remember
+// recently-accepted (userId, clientId) → messageId and return the original
+// instead. In-memory (like the flood guard): a restart forgets it, which at
+// worst allows one duplicate after a restart — never a correctness issue.
+const DEDUPE_MAX_PER_USER = 100;
+const recentSends = new Map(); // userId -> Map(clientId -> messageId)
+
+function alreadySent(userId, clientId) {
+  return recentSends.get(userId)?.get(clientId) ?? null;
+}
+
+function rememberSend(userId, clientId, messageId) {
+  if (!clientId) return;
+  let m = recentSends.get(userId);
+  if (!m) {
+    m = new Map();
+    recentSends.set(userId, m);
+  }
+  m.set(clientId, messageId);
+  // Map preserves insertion order — drop the oldest entry past the cap
+  if (m.size > DEDUPE_MAX_PER_USER) {
+    const oldest = m.keys().next().value;
+    m.delete(oldest);
+  }
+}
+
+// Immediate revocation: called by the auth routes when a session row is
+// signed out. Without this a revoked device keeps its already-open socket
+// (the JWT is only checked at handshake).
+export function disconnectSession(io, sid) {
+  if (!io || !sid) return;
+  for (const s of io.sockets?.sockets?.values?.() ?? []) {
+    if (s.data?.sid === sid) s.disconnect(true);
+  }
+}
+
+export function disconnectUser(io, userId, { exceptSid } = {}) {
+  if (!io || !userId) return;
+  for (const s of io.sockets?.sockets?.values?.() ?? []) {
+    if (s.userId === userId && s.data?.sid !== exceptSid) s.disconnect(true);
+  }
+}
+
 export function registerSocketHandlers(io) {
   io.use(async (socket, next) => {
     try {
-      const token = socket.handshake.auth?.token;
+      // Prefer the httpOnly session cookie (browser); Bearer auth remains for
+      // API clients and the test suite.
+      const token = socket.handshake.auth?.token || tokenFromCookieHeader(socket.handshake.headers?.cookie);
       if (!token) return next(new Error("Missing token"));
-      const payload = verifyToken(token);
+      // session-aware: a device signed out remotely fails to connect (and
+      // is disconnected on reconnect) instead of holding a stale token
+      const payload = await verifyTokenWithSession(token);
       const user = await prisma.user.findUnique({ where: { id: payload.id } });
       if (!user) return next(new Error("Unknown user"));
       socket.userId = user.id;
       socket.username = user.username;
+      socket.data.sid = payload.sid ?? null;
+      socket.data.exp = payload.exp ?? null;
       next();
     } catch {
       next(new Error("Unauthorized"));
     }
   });
+
+  // One sweep for every connected socket: catches revocation from another
+  // device and sockets that outlived the JWT's 7-day expiry.
+  const sessionSweep = setInterval(async () => {
+    const sockets = [...(io.sockets?.sockets?.values?.() ?? [])];
+    if (sockets.length === 0) return;
+    const sids = [...new Set(sockets.map((s) => s.data?.sid).filter(Boolean))];
+    let valid = new Set();
+    if (sids.length > 0) {
+      try {
+        const rows = await prisma.session.findMany({
+          where: { id: { in: sids } },
+          select: { id: true, revokedAt: true },
+        });
+        valid = new Set(rows.filter((r) => !r.revokedAt).map((r) => r.id));
+      } catch {
+        return; // transient DB error: try again next sweep
+      }
+    }
+    for (const s of sockets) {
+      if (s.data?.exp && Date.now() >= s.data.exp * 1000) {
+        s.disconnect(true);
+        continue;
+      }
+      if (s.data?.sid && !valid.has(s.data.sid)) s.disconnect(true);
+    }
+  }, 30_000);
+  sessionSweep.unref?.();
 
   io.on("connection", async (socket) => {
     const { userId, username } = socket;
@@ -106,15 +198,24 @@ export function registerSocketHandlers(io) {
     // Register every listener SYNCHRONOUSLY, before any await: the client
     // is already connected here and may emit within milliseconds — events
     // arriving before their listener exists would be silently dropped.
-    socket.on("join_room", (channelId) => {
-      if (typeof channelId === "string") socket.join(channelId);
+    // Membership is required: rooms carry live messages/typing/receipts, so
+    // a guessed or stale channel id must not be enough to eavesdrop.
+    // (Registered synchronously — the await lives inside the handler.)
+    socket.on("join_room", async (channelId) => {
+      if (typeof channelId !== "string" || !channelId) return;
+      if (tooManyEvents(userId, "join", 100, 10_000)) return;
+      try {
+        if (await activeMembership(userId, channelId)) socket.join(channelId);
+      } catch (e) {
+        console.error("join_room failed", e);
+      }
     });
 
     socket.on("leave_room", (channelId) => {
       if (typeof channelId === "string") socket.leave(channelId);
     });
 
-    socket.on("send_message", async ({ channelId, content, clientId, attachment, replyToId }, ack) => {
+    socket.on("send_message", async (raw, ack) => {
       // every early-return acks an { error } so the client fails fast
       // (instant red "not delivered") instead of waiting out the 8s timeout
       const fail = (error) => {
@@ -122,40 +223,109 @@ export function registerSocketHandlers(io) {
       };
       try {
         if (tooManySends(userId)) return fail("You're sending too fast — slow down.");
-        const text = (content ?? "").trim();
+        // one schema for REST and sockets: trims/limits content, validates the
+        // channel id, drops unknown keys, and normalizes clientId/attachment
+        const parsed = parseSocket(socketSendMessage, raw);
+        if (parsed.error) return fail(parsed.error);
+        const { channelId, content: text, clientId, attachment, replyToId, poll } = parsed.data;
         const attRow = toAttachmentRow(attachment);
-        if (!channelId || (!text && !attRow)) return fail("Empty message.");
-        if (text.length > 2000) return fail("Message too long (max 2000).");
+        // Don't let someone "launder" another user's upload into a new room by
+        // guessing its filename; every attachment must be one they uploaded.
+        if (attRow && !(await ownsUpload(userId, attRow.url.split("/").pop()))) {
+          return fail("Upload the file again before sending it.");
+        }
+        // poll drafts are validated BEFORE anything is written — a bad poll
+        // must not leave a half-created message behind
+        let pollData = null;
+        if (poll !== undefined && poll !== null) {
+          const v = validatePoll(poll);
+          if (v.error) return fail(v.error);
+          pollData = v;
+        }
+        if (!text && !attRow && !pollData) return fail("Empty message.");
         // opaque sender-side id for optimistic-UI reconciliation (never persisted)
-        const echoId = typeof clientId === "string" ? clientId.slice(0, 64) : undefined;
-        const member = await prisma.channelMember.findUnique({
-          where: { userId_channelId: { userId, channelId } },
+        const echoId = clientId;
+        // exact-once: a Retry after an ack-timeout reuses the clientId —
+        // if we already committed it, replay the original instead of a dupe
+        if (echoId) {
+          const priorId = alreadySent(userId, echoId);
+          if (priorId) {
+            const prior = await prisma.message.findUnique({ where: { id: priorId }, include: messageInclude });
+            if (prior) {
+              if (typeof ack === "function") ack({ ...prior, clientId: echoId });
+              return;
+            }
+          }
+        }
+        const abort = (msg) => {
+          const e = new Error(msg);
+          e.userMessage = msg;
+          throw e;
+        };
+        // One transaction for the membership acceptance, message, poll and
+        // mention rows: a failure halfway through must not leave a message
+        // with no poll or a poll with no message.
+        const { message, freshMentions } = await prisma.$transaction(async (tx) => {
+          const member = await tx.channelMember.findUnique({
+            where: { userId_channelId: { userId, channelId } },
+          });
+          if (!member) abort("You're not a member of this conversation.");
+          if (member.hiddenAt) {
+            abort("You declined this message request — open the conversation again to reply.");
+          }
+          // Replying to a request IS accepting it: the sender's reply takes
+          // the thread into their inbox. (The client shows an Accept bar, so
+          // this only fires for an accepted reply arriving over the raw API.)
+          if (!member.acceptedAt) {
+            await tx.channelMember.update({ where: { id: member.id }, data: { acceptedAt: new Date() } });
+          }
+          // quote-reply target must live in the same channel (or be dropped)
+          const reply = replyToId
+            ? await tx.message.findFirst({ where: { id: String(replyToId), channelId }, select: { id: true } })
+            : null;
+          let created = await tx.message.create({
+            data: {
+              channelId,
+              senderId: userId,
+              content: text,
+              ...(attRow ? { attachment: { create: attRow } } : {}),
+              ...(reply ? { replyToId: reply.id } : {}),
+            },
+            include: messageInclude,
+          });
+          if (pollData) {
+            await createPollForMessage(
+              {
+                channelId,
+                messageId: created.id,
+                creatorId: userId,
+                ...pollData,
+              },
+              tx
+            );
+            // re-read so the returned/broadcast object carries the poll
+            created = await tx.message.findUnique({ where: { id: created.id }, include: messageInclude });
+          }
+          const fresh = text ? await syncMentions(created.id, channelId, userId, text, tx) : [];
+          return { message: created, freshMentions: fresh };
         });
-        if (!member) return fail("You're not a member of this conversation.");
-        // quote-reply target must live in the same channel (or be dropped)
-        const reply = replyToId
-          ? await prisma.message.findFirst({ where: { id: String(replyToId), channelId }, select: { id: true } })
-          : null;
-        const message = await prisma.message.create({
-          data: {
-            channelId,
-            senderId: userId,
-            content: text,
-            ...(attRow ? { attachment: { create: attRow } } : {}),
-            ...(reply ? { replyToId: reply.id } : {}),
-          },
-          include: messageInclude,
-        });
-        const freshMentions = text ? await syncMentions(message.id, channelId, userId, text) : [];
+        rememberSend(userId, echoId, message.id);
         const out = echoId ? { ...message, clientId: echoId } : message;
         // exact-once: room broadcast for sockets in the room, direct copy
         // for member sockets that aren't (see fanout.js)
         await deliverToChannel(io, channelId, "receive_message", out);
+        // browser push for members who are offline + unmuted (no-op without
+        // VAPID keys, and never in the send's critical path)
+        prisma.channel
+          .findUnique({ where: { id: channelId }, select: { name: true, isGroup: true } })
+          .then((ch) => notifyNewMessage(out, ch))
+          .catch(() => {});
         // personal-room ping for @mentions — delivered even to members who
         // muted the conversation, so the client can alert anyway
         for (const u of freshMentions) io.to(`user:${u.id}`).emit("mention", { message: out, channelId });
         if (typeof ack === "function") ack(out);
       } catch (e) {
+        if (e?.userMessage) return fail(e.userMessage);
         console.error("send_message failed", e);
         fail("Send failed — try again.");
       }
@@ -165,20 +335,29 @@ export function registerSocketHandlers(io) {
       return deliverToChannel(io, channelId, event, payload);
     }
 
-    socket.on("edit_message", async ({ messageId, content }, ack) => {
+    socket.on("edit_message", async (raw, ack) => {
+      // every rejection acks so the client shows an instant error instead of
+      // hanging out the 8s timeout wondering what happened
+      const fail = (error) => {
+        if (typeof ack === "function") ack({ error });
+      };
+      if (tooManyEvents(userId, "edit", 20, 60_000)) return fail("Too many edits — slow down.");
       try {
-        const text = (content ?? "").trim();
-        if (!messageId || text.length > 2000) return;
+        const parsed = parseSocket(socketEditMessage, raw);
+        if (parsed.error) return fail(parsed.error);
+        const { messageId, content: text } = parsed.data;
         const existing = await prisma.message.findUnique({
           where: { id: messageId },
           include: { attachment: true },
         });
-        if (!existing || existing.senderId !== userId || existing.isDeleted) return;
-        if (!text && !existing.attachment) return;
+        if (!existing) return fail("Message not found.");
+        if (existing.senderId !== userId) return fail("You can only edit your own messages.");
+        if (existing.isDeleted) return fail("Cannot edit a deleted message.");
+        if (!text && !existing.attachment) return fail("Content required.");
         const member = await prisma.channelMember.findUnique({
           where: { userId_channelId: { userId, channelId: existing.channelId } },
         });
-        if (!member) return;
+        if (!member) return fail("You're not a member of this conversation.");
         const updated = await prisma.message.update({
           where: { id: messageId },
           data: { content: text, isEdited: true, updatedAt: new Date() },
@@ -192,18 +371,34 @@ export function registerSocketHandlers(io) {
         if (typeof ack === "function") ack(updated);
       } catch (e) {
         console.error("edit_message failed", e);
+        fail("Edit failed — try again.");
       }
     });
 
-    socket.on("delete_message", async ({ messageId }, ack) => {
+    socket.on("delete_message", async (raw, ack) => {
+      const fail = (error) => {
+        if (typeof ack === "function") ack({ error });
+      };
+      if (tooManyEvents(userId, "delete", 20, 60_000)) return fail("Too many deletes — slow down.");
       try {
-        if (!messageId) return;
+        const parsed = parseSocket(socketMessageId, raw);
+        if (parsed.error) return fail(parsed.error);
+        const { messageId } = parsed.data;
         const existing = await prisma.message.findUnique({ where: { id: messageId }, include: { attachment: true } });
-        if (!existing || existing.senderId !== userId) return;
-        const member = await prisma.channelMember.findUnique({
-          where: { userId_channelId: { userId, channelId: existing.channelId } },
-        });
-        if (!member) return;
+        if (!existing) return fail("Message not found.");
+        // moderators may delete too — same rule as the REST route (see
+        // messageOps.canModerate); previously the socket path only let the
+        // sender through, so an admin's live delete silently did nothing
+        const isSender = existing.senderId === userId;
+        if (!isSender && !(await canModerate(userId, existing))) {
+          return fail("You can only delete your own messages.");
+        }
+        if (isSender) {
+          const member = await prisma.channelMember.findUnique({
+            where: { userId_channelId: { userId, channelId: existing.channelId } },
+          });
+          if (!member) return fail("You're not a member of this conversation.");
+        }
         const updated = await prisma.message.update({
           where: { id: messageId },
           data: { isDeleted: true, content: "", updatedAt: new Date(), pinnedAt: null, pinnedById: null },
@@ -228,19 +423,25 @@ export function registerSocketHandlers(io) {
         if (typeof ack === "function") ack(payload);
       } catch (e) {
         console.error("delete_message failed", e);
+        fail("Delete failed — try again.");
       }
     });
 
-    socket.on("toggle_reaction", async ({ messageId, emoji }, ack) => {
+    socket.on("toggle_reaction", async (raw, ack) => {
+      if (tooManyEvents(userId, "reaction", 60, 10_000)) {
+        if (typeof ack === "function") ack({ error: "Too many reactions — slow down." });
+        return;
+      }
       try {
-        const clean = (emoji ?? "").trim().slice(0, 16);
-        if (!messageId || !clean) return;
+        const parsed = parseSocket(socketReaction, raw);
+        if (parsed.error) return;
+        const { messageId, emoji: clean } = parsed.data;
         const existing = await prisma.message.findUnique({ where: { id: messageId } });
         if (!existing) return;
         const member = await prisma.channelMember.findUnique({
           where: { userId_channelId: { userId, channelId: existing.channelId } },
         });
-        if (!member) return;
+        if (!member || member.hiddenAt) return;
         const prev = await prisma.reaction.findUnique({
           where: { messageId_userId_emoji: { messageId, userId, emoji: clean } },
         });
@@ -272,19 +473,34 @@ export function registerSocketHandlers(io) {
       return deliverToChannel(io, channelId, "typing", payload, { exceptSocketId: socket.id });
     }
 
-    socket.on("typing_start", ({ channelId }) => {
-      if (!channelId) return;
+    socket.on("typing_start", async (raw) => {
+      if (tooManyEvents(userId, "typing", 30, 5_000)) return;
+      const parsed = parseSocket(socketChannel, raw);
+      if (parsed.error) return;
+      const { channelId } = parsed.data;
+      if (!(await activeMembership(userId, channelId))) return;
       fanOutTyping(channelId, true);
     });
 
-    socket.on("typing_stop", ({ channelId }) => {
-      if (!channelId) return;
+    socket.on("typing_stop", async (raw) => {
+      if (tooManyEvents(userId, "typing", 30, 5_000)) return;
+      const parsed = parseSocket(socketChannel, raw);
+      if (parsed.error) return;
+      const { channelId } = parsed.data;
+      if (!(await activeMembership(userId, channelId))) return;
       fanOutTyping(channelId, false);
     });
 
-    socket.on("mark_read", async ({ channelId }) => {
+    socket.on("mark_read", async (raw) => {
+      if (tooManyEvents(userId, "read", 100, 10_000)) return;
       try {
-        if (!channelId) return;
+        const parsed = parseSocket(socketChannel, raw);
+        if (parsed.error) return;
+        const { channelId } = parsed.data;
+        // Membership gate: a declined request must not mint receipts (peeking
+        // at a PENDING request may — that's the Instagram "they read it"
+        // beat) and an outsider must never flip anyone's Seen state.
+        if (!(await activeMembership(userId, channelId))) return;
         const readAt = new Date();
         // per-user receipts; newly fully-read ids go out so senders flip to
         // Seen only when everyone has read (usually [] here — the REST call
@@ -297,14 +513,26 @@ export function registerSocketHandlers(io) {
       }
     });
 
-    // Notify members to refresh sidebar / join room when a DM or group is created via REST
-    socket.on("channel_created", async ({ channelId, memberIds }) => {
+    // Notify members to refresh sidebar / join room when a DM or group is created via REST.
+    // SECURITY: the payload must never decide who is notified or which room
+    // we join. Membership is the only source of truth — otherwise any client
+    // could subscribe to an arbitrary channel's room and read its live
+    // messages, or spam `channel:new` at any user id it liked.
+    socket.on("channel_created", async (raw) => {
+      if (tooManyEvents(userId, "channel_created", 5, 60_000)) return;
       try {
-        if (!channelId || !Array.isArray(memberIds)) return;
-        for (const mid of memberIds) {
-          if (mid !== userId) io.to(`user:${mid}`).emit("channel:new", { channelId });
-        }
+        const parsed = parseSocket(socketChannelCreated, raw);
+        if (parsed.error) return;
+        const { channelId } = parsed.data;
+        const members = await prisma.channelMember.findMany({
+          where: { channelId, hiddenAt: null },
+          select: { userId: true },
+        });
+        if (!members.some((m) => m.userId === userId)) return;
         socket.join(channelId);
+        for (const m of members) {
+          if (m.userId !== userId) io.to(`user:${m.userId}`).emit("channel:new", { channelId });
+        }
       } catch (e) {
         console.error("channel_created relay failed", e);
       }
@@ -315,25 +543,36 @@ export function registerSocketHandlers(io) {
       if (wentOffline) {
         const lastSeen = new Date();
         try {
-          await prisma.user.update({ where: { id: userId }, data: { status: "OFFLINE", lastSeen } });
+          const me = await prisma.user.update({
+            where: { id: userId },
+            data: { status: "OFFLINE", lastSeen },
+            select: { isPrivate: true, statusEmoji: true, statusText: true, statusClearAt: true },
+          });
+          // scoped fan-out: a private account's OFFLINE beat reaches only
+          // itself + accepted followers/following (public stays global)
+          await emitPresenceUpdate(io, { id: userId, status: "OFFLINE", lastSeen, ...me });
         } catch {}
-        io.emit("presence:update", { userId, status: "OFFLINE", lastSeen: lastSeen.toISOString() });
       }
     });
 
     // ---- async setup, AFTER the listeners are in place ----
     try {
-      await prisma.user.update({
+      const me = await prisma.user.update({
         where: { id: userId },
         data: { status: "ONLINE" },
+        // carry privacy + custom status: the presence beat below fans out
+        // per the account's privacy (public = everyone, private = inner
+        // circle), with the emoji+text riding along
+        select: { isPrivate: true, statusEmoji: true, statusText: true, statusClearAt: true },
       });
       socket.join(`user:${userId}`);
-      // auto-join all member rooms so background messages arrive for badges
-      const memberships = await prisma.channelMember.findMany({ where: { userId } });
+      // auto-join all ACTIVE member rooms so background messages arrive for
+      // badges — declined requests never re-join (their traffic stopped)
+      const memberships = await prisma.channelMember.findMany({ where: { userId, hiddenAt: null } });
       memberships.forEach((m) => socket.join(m.channelId));
       // the socket may have disconnected mid-setup — never resurrect it
       if (socket.connected) {
-        io.emit("presence:update", { userId, status: "ONLINE", lastSeen: new Date().toISOString() });
+        await emitPresenceUpdate(io, { id: userId, status: "ONLINE", lastSeen: new Date(), ...me });
       }
     } catch (e) {
       console.error("connection setup failed", e);

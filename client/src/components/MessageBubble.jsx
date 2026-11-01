@@ -1,7 +1,10 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import { remarkMentions } from "../lib/mentions.js";
-import EmojiPicker from "emoji-picker-react";
+import PollCard from "./PollCard.jsx";
+// emoji-picker-react is ~200kB and only appears once someone opens a picker,
+// so it's split out of the initial bundle and fetched on first open
+const EmojiPicker = lazy(() => import("emoji-picker-react"));
 import {
   Check,
   CheckCheck,
@@ -29,6 +32,24 @@ export function formatTime(iso) {
   } catch {
     return "";
   }
+}
+
+// Lazy-loaded reaction picker (see the EmojiPicker import above). Sharing one
+// wrapper keeps the Suspense fallback and dark-mode theme detection in a
+// single place for both reaction surfaces.
+function LazyEmojiPicker(props) {
+  const theme = document.documentElement.classList.contains("dark") ? "dark" : "light";
+  return (
+    <Suspense
+      fallback={
+        <div className="grid place-items-center" style={{ width: props.width, height: props.height }}>
+          <span className="h-6 w-6 animate-spin rounded-full border-2 border-line border-t-accent" />
+        </div>
+      }
+    >
+      <EmojiPicker theme={theme} {...props} />
+    </Suspense>
+  );
 }
 
 // Sidebar list stamp — time alone for today's messages, then "Yesterday",
@@ -62,13 +83,30 @@ export function timeAgo(iso) {
   return new Date(iso).toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
-// Self-updating relative timestamp (re-renders every 30s)
+// Self-updating relative timestamp. One shared 30s clock for every bubble —
+// previously each TimeAgo mounted its own interval (dozens per conversation).
+let timeListeners = new Set();
+let timeTimer = null;
+function subscribeTime(cb) {
+  timeListeners.add(cb);
+  if (!timeTimer) {
+    timeTimer = setInterval(() => {
+      for (const fn of timeListeners) fn();
+    }, 30_000);
+  }
+  return () => {
+    timeListeners.delete(cb);
+    if (timeListeners.size === 0 && timeTimer) {
+      clearInterval(timeTimer);
+      timeTimer = null;
+    }
+  };
+}
+function timeSnapshot() {
+  return Math.floor(Date.now() / 30_000);
+}
 export function TimeAgo({ iso }) {
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const t = setInterval(() => setTick((x) => x + 1), 30000);
-    return () => clearInterval(t);
-  }, []);
+  useSyncExternalStore(subscribeTime, timeSnapshot, timeSnapshot);
   return <>{timeAgo(iso)}</>;
 }
 
@@ -82,13 +120,13 @@ const QUICK = ["❤️", "👍", "😂", "😮", "😢", "🙏"];
 
 // Distinct readable color per sender name in groups
 const NAME_COLORS = [
-  "text-indigo-600",
-  "text-emerald-600",
-  "text-amber-600",
-  "text-pink-600",
-  "text-sky-600",
-  "text-purple-600",
-  "text-orange-600",
+  "text-teal-600 dark:text-teal-400",
+  "text-emerald-600 dark:text-emerald-400",
+  "text-amber-600 dark:text-amber-400",
+  "text-pink-600 dark:text-pink-400",
+  "text-sky-600 dark:text-sky-400",
+  "text-purple-600 dark:text-purple-400",
+  "text-orange-600 dark:text-orange-400",
 ];
 function nameColor(name) {
   let h = 0;
@@ -119,6 +157,17 @@ async function copyText(text) {
   }
 }
 
+// Image bookkeeping: the list re-renders message objects constantly (acks,
+// reactions, read receipts) and the bubble would otherwise re-measure every
+// image and reflow. Natural sizes are captured once per URL so the media box
+// stays stable for the whole session.
+const imgMeta = new Map();
+// Upper bounds for inline media — a phone shot must never dominate the
+// conversation. ~360px wide on desktop, never taller than ~300px, and
+// portrait shots shrink by width so the whole image stays visible (no crop).
+const IMG_MAX_W = 360;
+const IMG_MAX_H = 300;
+
 export default function MessageBubble({
   msg,
   mine,
@@ -139,6 +188,8 @@ export default function MessageBubble({
   canPin = false,
   onTogglePin,
   onReport,
+  onVotePoll,
+  onClosePoll,
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(msg.content);
@@ -147,6 +198,27 @@ export default function MessageBubble({
   const [infoOpen, setInfoOpen] = useState(false);
   const [info, setInfo] = useState(null);
   const [infoLoading, setInfoLoading] = useState(false);
+  const [reactInfoOpen, setReactInfoOpen] = useState(false); // who-reacted popup
+  const reactInfoRef = useRef(null);
+  // hover/focus toolbar placement — flipped under the bubble when the message
+  // sits against the top of the viewport (the scroll area would clip it)
+  const [toolBelow, setToolBelow] = useState(false);
+
+  // `el` is the bubble row; the scroller is located by attribute so the list
+  // doesn't have to prop-drill its ref through every row.
+  function placeToolbar(el) {
+    const scroller = el?.closest?.("[data-chat-scroll]");
+    if (!el || !scroller) return;
+    const gapTop = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    setToolBelow(gapTop < 56);
+  }
+
+  // remembered natural size for inline images: gives the bubble a stable,
+  // ratio-exact box across the constant re-renders of a live conversation
+  const [imgRatio, setImgRatio] = useState(() => {
+    const first = msg.attachment;
+    return first?.mimeType?.startsWith("image/") ? imgMeta.get(first.url) ?? null : null;
+  });
 
   function openInfo() {
     setActionsOpen(false);
@@ -159,10 +231,33 @@ export default function MessageBubble({
       .finally(() => setInfoLoading(false));
   }
 
+  // reaction details popup: close on outside-click / Esc, and fold away
+  // when the last reaction is removed (possibly from the popup itself)
+  useEffect(() => {
+    if (!reactInfoOpen) return;
+    if (!msg.reactions?.length) {
+      setReactInfoOpen(false);
+      return;
+    }
+    function onDown(e) {
+      if (reactInfoRef.current && !reactInfoRef.current.contains(e.target)) setReactInfoOpen(false);
+    }
+    function onKey(e) {
+      if (e.key === "Escape") setReactInfoOpen(false);
+    }
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [reactInfoOpen, msg.reactions]);
+
   if (msg.isDeleted) {
     return (
       <div className={`flex ${mine ? "justify-end" : "justify-start"}`}>
-        <div className="max-w-[78%] rounded-2xl border border-dashed border-zinc-200 bg-zinc-50 px-3.5 py-2 text-[13px] italic text-zinc-400 dark:border-zinc-700 dark:bg-zinc-800/50 dark:text-zinc-500">
+        <div className="flex max-w-[78%] items-center gap-1.5 rounded-2xl border border-dashed border-line/70 bg-panel/40 px-3 py-1.5 text-[11.5px] italic text-muted">
+          <Trash2 size={12} className="shrink-0 opacity-60" aria-hidden />
           This message was deleted.
         </div>
       </div>
@@ -170,6 +265,9 @@ export default function MessageBubble({
   }
 
   const groups = groupReactions(msg.reactions, meId);
+  // the single corner chip shows MY reaction if I made one (instant feedback
+  // when you react), otherwise the most popular one
+  const topGroup = groups.find((g) => g.mine) ?? [...groups].sort((a, b) => b.count - a.count)[0];
 
   function save() {
     const text = draft.trim();
@@ -186,14 +284,45 @@ export default function MessageBubble({
   const attIsImg = !!att?.mimeType?.startsWith("image/");
   const senderName = msg.sender?.username ?? "Unknown";
 
+  // inline aspect box once the real dimensions are known — sized by width,
+  // never wider than the available column, and capped so tall shots stay
+  // small enough to read the conversation around
+  let imgBox;
+  if (attIsImg && imgRatio) {
+    const ar = imgRatio.w / imgRatio.h;
+    // width = the smallest of (desktop cap, height cap for this ratio, the
+    // image's natural width) so nothing is upscaled or cropped
+    const capW = Math.round(Math.min(IMG_MAX_W, IMG_MAX_H * ar, imgRatio.w));
+    imgBox = { aspectRatio: `${imgRatio.w} / ${imgRatio.h}`, width: `${capW}px`, maxWidth: "100%" };
+  }
+  function onImgLoad(e) {
+    const w = e.currentTarget.naturalWidth;
+    const h = e.currentTarget.naturalHeight;
+    if (!att || !w || !h || imgRatio) return;
+    imgMeta.set(att.url, { w, h });
+    setImgRatio({ w, h });
+  }
+
+  // hovering/keyboard focus governs the anchored action toolbar; touch opens
+  // the same actions from the pill button below
+  const canAct = !editing && !msg.pending && !msg.failed;
+  // image-only messages render the media flush with the bubble edge
+  // (iMessage style); any caption, name, reply, poll or pin keeps padding
+  const imageOnly = attIsImg && !msg.poll && !(msg.content ?? "").trim();
+  const bare = imageOnly && !editing && !msg.pinnedAt && !msg.replyTo && !(showSender && !grouped);
+
   return (
-    <div className={`group flex ${mine ? "justify-end" : "justify-start"} animate-bubble-in`}>
+    <div
+      className={`group flex ${mine ? "justify-end" : "justify-start"} animate-bubble-in`}
+      onMouseEnter={(e) => placeToolbar(e.currentTarget)}
+      onFocusCapture={(e) => placeToolbar(e.currentTarget)}
+    >
       <div
-        className={`relative max-w-[82%] sm:max-w-[72%] rounded-2xl px-3.5 py-2 text-[14px] leading-relaxed shadow-bubble transition dark:shadow-none ${
+        className={`relative min-w-0 max-w-[86%] rounded-[14px] ${bare ? "p-1" : "px-3 py-1.5"} text-[13px] leading-[1.5] sm:max-w-[70%] ${
           mine
-            ? "rounded-br-md bg-indigo-600 text-white"
-            : "rounded-bl-md border border-zinc-200/90 bg-white text-zinc-900 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
-        } ${msg.pending ? "opacity-75" : ""} ${msg.failed ? "border-red-300" : ""}`}
+            ? "rounded-br-[5px] bg-accent text-white shadow-[0_2px_10px_-3px_rgb(var(--accent)/0.42)]"
+            : "rounded-bl-[5px] bg-panel text-ink ring-1 ring-line/70"
+        } ${msg.pending ? "opacity-70" : ""} ${msg.failed ? "ring-red-400/60" : ""}`}
       >
         {!mine && showSender && !grouped && (
           <button
@@ -209,65 +338,72 @@ export default function MessageBubble({
         {msg.replyTo && (
           <button
             type="button"
-            onClick={() => onJumpToMessage?.(msg.replyTo.id)}
+            onClick={() => onJumpToMessage?.(msg.channelId, msg.replyTo.id)}
             title="Jump to the quoted message"
-            className={`mb-1.5 flex w-full items-start gap-2 rounded-xl border-l-[3px] px-2.5 py-1.5 text-left text-xs transition ${
+            className={`mb-1.5 flex w-full items-start gap-2 rounded-lg border-l-2 px-2.5 py-1.5 text-left text-[11px] transition ${
               mine
-                ? "border-white/70 bg-white/15 hover:bg-white/25"
-                : "border-indigo-400 bg-zinc-100 hover:bg-zinc-200/70 dark:border-indigo-500 dark:bg-zinc-700/60 dark:hover:bg-zinc-700"
+                ? "border-white/60 bg-white/[0.12] hover:bg-white/20"
+                : "border-accent/60 bg-raised/60 hover:bg-raised"
             }`}
           >
             <span className="min-w-0 flex-1">
-              <span className={`block font-semibold ${mine ? "text-indigo-100" : nameColor(msg.replyTo.sender?.username)}`}>
+              <span className={`block font-semibold ${mine ? "text-white/90" : nameColor(msg.replyTo.sender?.username)}`}>
                 {msg.replyTo.sender?.username ?? "Unknown"}
               </span>
-              <span className={`block truncate ${mine ? "text-white/80" : "text-zinc-500 dark:text-zinc-300"}`}>
-                {msg.replyTo.isDeleted ? "Message deleted" : msg.replyTo.content || "📎 Attachment"}
+              <span className={`block truncate ${mine ? "text-white/65" : "text-muted"}`}>
+                {msg.replyTo.isDeleted ? "Message deleted" : msg.replyTo.content || "Attachment"}
               </span>
             </span>
           </button>
         )}
 
         {att && (
-          <div className="mb-1.5 overflow-hidden rounded-xl">
+          <div className={bare ? "" : "mb-1.5"}>
             {attIsImg ? (
-              <button
-                type="button"
-                onClick={() => onOpenImage?.(att)}
-                title={`${att.name} — click to enlarge`}
-                className="block w-full cursor-zoom-in"
+              <div
+                className="relative overflow-hidden rounded-xl bg-raised/30"
+                style={imgBox ?? undefined}
               >
-                <img
-                  src={api.assetUrl(att.url)}
-                  alt={att.name}
-                  loading="lazy"
-                  className="mx-auto max-h-72 w-auto max-w-full object-cover transition hover:brightness-[0.97]"
-                />
-              </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenImage?.(att)}
+                  title={`${att.name} — click to enlarge`}
+                  className="block cursor-zoom-in"
+                >
+                  <img
+                    src={api.assetUrl(att.url)}
+                    alt={att.name}
+                    loading="lazy"
+                    decoding="async"
+                    onLoad={onImgLoad}
+                    className={`block transition hover:brightness-[0.97] ${
+                      imgRatio ? "h-full w-full object-cover" : "max-h-[min(45vh,320px)] w-auto max-w-full"
+                    }`}
+                  />
+                </button>
+              </div>
             ) : (
               <a
                 href={api.assetUrl(att.url)}
                 download={att.name}
                 target="_blank"
                 rel="noreferrer"
-                className={`flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-left transition ${
-                  mine ? "bg-white/15 hover:bg-white/25" : "bg-zinc-100 hover:bg-zinc-200/70 dark:bg-zinc-700/60 dark:hover:bg-zinc-700"
+                className={`flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-left transition ${
+                  mine ? "bg-white/[0.12] hover:bg-white/20" : "bg-raised/70 hover:bg-raised"
                 }`}
               >
                 <span
-                  className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${
-                    mine ? "bg-white/20 text-white" : "border border-zinc-200 bg-white text-zinc-500 dark:border-zinc-600 dark:bg-zinc-700 dark:text-zinc-300"
+                  className={`grid h-10 w-10 shrink-0 place-items-center rounded-lg ${
+                    mine ? "bg-white/20 text-white" : "bg-panel text-accent-text/80 ring-1 ring-line"
                   }`}
                 >
-                  <FileText size={19} />
+                  <FileText size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className={`block truncate text-[13px] font-medium ${mine ? "text-white" : "text-zinc-800 dark:text-zinc-100"}`}>
+                  <span className={`block truncate text-[12px] font-medium ${mine ? "text-white" : "text-ink"}`}>
                     {att.name}
                   </span>
-                  <span className={`text-[11px] ${mine ? "text-indigo-100" : "text-zinc-400"}`}>
-                    {formatBytes(att.size)}
-                  </span>
+                  <span className={`text-[10px] ${mine ? "text-white/60" : "text-muted"}`}>{formatBytes(att.size)}</span>
                 </span>
               </a>
             )}
@@ -292,10 +428,10 @@ export default function MessageBubble({
                   setDraft(msg.content);
                 }
               }}
-              className={`w-full resize-none rounded-xl border px-2.5 py-2 text-sm outline-none ${
+              className={`w-full resize-none rounded-lg border px-2.5 py-2 text-[12.5px] outline-none ${
                 mine
-                  ? "border-white/30 bg-white/15 text-white placeholder:text-indigo-100"
-                  : "border-zinc-300 bg-zinc-50 text-zinc-900 dark:border-zinc-600 dark:bg-zinc-700 dark:text-zinc-100"
+                  ? "border-white/30 bg-white/[0.12] text-white placeholder:text-white/50 focus:border-white/50"
+                  : "border-line bg-raised text-ink placeholder:text-muted/70 focus:border-accent/50"
               }`}
             />
             <div className="mt-1.5 flex justify-end gap-1.5">
@@ -304,8 +440,8 @@ export default function MessageBubble({
                   setEditing(false);
                   setDraft(msg.content);
                 }}
-                className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
-                  mine ? "text-indigo-100 hover:bg-white/10" : "text-zinc-500 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                className={`rounded-md px-2.5 py-1 text-[10.5px] font-medium transition ${
+                  mine ? "text-white/70 hover:bg-white/10 hover:text-white" : "text-muted hover:bg-hover hover:text-ink"
                 }`}
               >
                 Cancel
@@ -313,8 +449,8 @@ export default function MessageBubble({
               <button
                 onClick={save}
                 disabled={!draft.trim() && !msg.attachment}
-                className={`rounded-lg px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-40 ${
-                  mine ? "bg-white/25 hover:bg-white/35" : "bg-indigo-600 hover:bg-indigo-500"
+                className={`rounded-md px-2.5 py-1 text-[10.5px] font-semibold text-white transition disabled:opacity-40 ${
+                  mine ? "bg-white/20 hover:bg-white/30" : "bg-accent hover:bg-accent-hover"
                 }`}
               >
                 Save
@@ -338,10 +474,14 @@ export default function MessageBubble({
                     return (
                       <span
                         title={isMe ? `You were mentioned by @${name}` : `@${name}`}
-                        className={`mx-0.5 rounded-md px-1 py-0.5 text-[0.95em] font-semibold ${
+                        className={`mx-0.5 rounded px-1 py-0.5 text-[0.95em] font-semibold ${
                           isMe
-                            ? "bg-amber-100 text-amber-900 dark:bg-amber-400/20 dark:text-amber-200"
-                            : "bg-zinc-100 text-zinc-700 dark:bg-zinc-700/60 dark:text-zinc-200"
+                            ? mine
+                              ? "bg-white/20 text-white"
+                              : "bg-accent/15 text-accent-text"
+                            : mine
+                              ? "bg-white/[0.12] text-white/90"
+                              : "bg-raised text-ink/80"
                         }`}
                       >
                         {children}
@@ -361,85 +501,126 @@ export default function MessageBubble({
           </div>
         ) : null}
 
-        {groups.length > 0 && (
-          <div className="mt-1.5 flex flex-wrap gap-1">
-            {groups.map((g) => (
-              <button
-                key={g.emoji}
-                title={g.users.join(", ")}
-                onClick={() => onToggleReaction?.(msg.id, g.emoji)}
-                aria-label={`Toggle ${g.emoji} reaction`}
-                className={`flex items-center gap-1 rounded-full border px-1.5 py-px text-xs transition active:scale-95 ${
-                  g.mine
-                    ? mine
-                      ? "border-white/60 bg-white/20 text-white"
-                      : "border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-300"
-                    : mine
-                      ? "border-white/25 bg-white/10 text-white hover:bg-white/20"
-                      : "border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100 dark:border-zinc-600 dark:bg-zinc-700/60 dark:text-zinc-200 dark:hover:bg-zinc-700"
+        {msg.poll && !editing && (
+          <PollCard
+            msg={msg}
+            mine={mine}
+            meId={meId}
+            onVote={onVotePoll}
+            onClosePoll={onClosePoll}
+            // creator (me) or anyone who can moderate this room
+            canClose={mine || canModerate}
+          />
+        )}
+
+        {groups.length > 0 && !editing && (
+          <div ref={reactInfoRef} className="contents" onClick={(e) => e.stopPropagation()}>
+            {/* single reaction chip straddling the bubble's bottom edge —
+                shows MY emoji if I reacted, else the most popular one */}
+            <button
+              type="button"
+              onClick={() => setReactInfoOpen((v) => !v)}
+              title={`Reactions — ${groups.map((g) => `${g.emoji} ${g.count}`).join(", ")}`}
+              aria-label="Show who reacted"
+              aria-expanded={reactInfoOpen}
+              className={`absolute -bottom-2.5 z-20 flex items-center gap-1 rounded-full border border-line bg-panel px-1.5 py-0.5 shadow-sm transition hover:border-accent/40 hover:shadow-lift active:scale-95 ${
+                mine ? "right-2" : "left-2"
+              }`}
+            >
+              <span className="text-[12px] leading-none">{topGroup.emoji}</span>
+              <span className="text-[10px] font-semibold tabular-nums text-muted">{topGroup.count}</span>
+            </button>
+
+            {reactInfoOpen && (
+              <div
+                role="menu"
+                aria-label="Reactions"
+                className={`menu absolute bottom-full z-30 mb-2 w-56 ${
+                  mine ? "right-0" : "left-0"
                 }`}
               >
-                <span>{g.emoji}</span>
-                <span className="font-semibold tabular-nums">{g.count}</span>
-              </button>
-            ))}
+                <p className="px-2 pb-1 pt-0.5 text-[9px] font-semibold uppercase tracking-[0.12em] text-muted">
+                  Reactions
+                </p>
+                {groups.map((g) => (
+                  <button
+                    key={g.emoji}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => onToggleReaction?.(msg.id, g.emoji)}
+                    title={g.users.join(", ")}
+                    className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-hover ${
+                      g.mine ? "text-accent-text" : "text-ink/85"
+                    }`}
+                  >
+                    <span className="text-sm leading-none">{g.emoji}</span>
+                    <span className="w-5 shrink-0 text-center text-[10px] font-semibold tabular-nums text-muted">
+                      {g.count}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[10.5px] text-muted">{g.users.join(", ")}</span>
+                    {g.mine && <Check size={12} className="shrink-0" />}
+                  </button>
+                ))}
+                <p className="px-2 pb-1 pt-1 text-[9px] text-muted/80">Tap a reaction to add or remove yours</p>
+              </div>
+            )}
           </div>
         )}
 
         {msg.pinnedAt && (
           <div
-            className={`mt-1 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
-              mine
-                ? "bg-white/20 text-white"
-                : "bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300"
+            className={`mt-1 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-semibold ${
+              mine ? "bg-white/15 text-white/85" : "bg-accent-surface/80 text-accent-text"
             }`}
             title="Pinned to this conversation"
           >
-            <Pin size={10} /> Pinned
+            <Pin size={9} /> Pinned
           </div>
         )}
 
-        <div className={`mt-1 flex items-center gap-1.5 text-[11px] ${mine ? "justify-end text-indigo-100" : "text-zinc-400"}`}>
+        <div className={`flex items-center gap-1.5 text-[9.5px] ${bare ? "px-2.5" : ""} mt-1 ${mine ? "justify-end text-white/55" : "text-muted"}`}>
           <span className="tabular-nums">{formatTime(msg.createdAt)}</span>
           {msg.isEdited && <span className="italic opacity-80">edited</span>}
           {msg.pending && (
             <span className="inline-flex items-center gap-1 italic">
-              <Loader2 size={14} className="animate-spin" /> sending
+              <Loader2 size={11} className="animate-spin" /> sending
             </span>
           )}
           {mine &&
             !msg.pending &&
             (msg.isRead ? (
-              <CheckCheck size={17} className="text-sky-300" aria-label="Read" />
+              <CheckCheck size={14} className="text-white/80" aria-label="Read" />
             ) : (
-              <Check size={16} aria-label="Sent" />
+              <Check size={13} aria-label="Sent" />
             ))}
         </div>
 
         {msg.failed && (
-          <div className="mt-1.5 flex items-center justify-end gap-2 border-t border-white/20 pt-1.5 text-[11px]">
-            <span className={`font-medium ${mine ? "text-red-200" : "text-red-600"}`}>Not delivered</span>
+          <div className="mt-1.5 flex items-center justify-end gap-2 border-t border-white/15 pt-1.5 text-[9.5px]">
+            <span className={`font-medium ${mine ? "text-red-200" : "text-red-400"}`}>Not delivered</span>
             <button
               onClick={() => onRetry?.(msg)}
-              className="inline-flex items-center gap-1 rounded-lg bg-red-500 px-2 py-0.5 font-medium text-white transition hover:bg-red-600"
+              className="inline-flex items-center gap-1 rounded-md bg-red-500 px-2 py-0.5 font-medium text-white transition hover:bg-red-600"
             >
-              <RotateCcw size={14} /> Retry
+              <RotateCcw size={11} /> Retry
             </button>
             <button
               onClick={() => onDiscard?.(msg.clientId)}
-              className={`${mine ? "text-indigo-100 hover:text-white" : "text-zinc-400 hover:text-zinc-700"}`}
+              className={`${mine ? "text-white/60 hover:text-white" : "text-muted hover:text-ink"}`}
             >
               Discard
             </button>
           </div>
         )}
 
-        {/* desktop hover toolbar */}
-        {!editing && !msg.pending && !msg.failed && (
+        {/* desktop hover/focus toolbar — anchored to its message, flips below
+            when the bubble is against the top of the viewport, and mobile
+            never sees it (touch uses the pill's menu below) */}
+        {canAct && (
           <div
-            className={`absolute -top-9 z-10 hidden items-center gap-0.5 rounded-2xl border border-zinc-200 bg-white p-1 shadow-pop group-hover:flex group-focus-within:flex dark:border-zinc-700 dark:bg-zinc-900 ${
-              mine ? "right-0" : "left-0"
-            }`}
+            className={`absolute z-10 hidden items-center gap-0.5 rounded-[12px] border border-line/80 bg-panel/95 p-0.5 shadow-float backdrop-blur md:group-hover:flex md:group-focus-within:flex ${
+              toolBelow ? "top-full mt-1.5" : "-top-9"
+            } ${mine ? "right-0" : "left-0"}`}
             role="toolbar"
             aria-label="Message actions"
           >
@@ -448,7 +629,7 @@ export default function MessageBubble({
                 key={e}
                 title={`React ${e}`}
                 onClick={() => onToggleReaction?.(msg.id, e)}
-                className="rounded-xl px-2 py-1 text-[17px] transition hover:scale-125 hover:bg-zinc-100 dark:hover:bg-zinc-700"
+                className="rounded-md px-1.5 py-0.5 text-[15px] transition hover:scale-110 hover:bg-hover"
               >
                 {e}
               </button>
@@ -458,20 +639,17 @@ export default function MessageBubble({
               aria-label="More reactions"
               aria-expanded={pickerOpen}
               onClick={() => setPickerOpen((o) => !o)}
-              className={`rounded-lg p-2 transition ${
-                pickerOpen
-                  ? "bg-zinc-100 text-zinc-800 dark:bg-zinc-700 dark:text-zinc-100"
-                  : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+              className={`grid h-7 w-7 place-items-center rounded-md transition ${
+                pickerOpen ? "bg-hover text-ink" : "text-muted hover:bg-hover hover:text-ink"
               }`}
             >
-              <SmilePlus size={16} />
+              <SmilePlus size={15} />
             </button>
             {pickerOpen && (
               <>
                 <div className="fixed inset-0 z-0" onClick={() => setPickerOpen(false)} />
-                <div className="absolute left-0 top-full z-10 mt-1.5 overflow-hidden rounded-2xl shadow-pop animate-pop-in">
-                  <EmojiPicker
-                    theme={document.documentElement.classList.contains("dark") ? "dark" : "light"}
+                <div className="absolute left-0 top-full z-10 mt-1.5 overflow-hidden rounded-2xl shadow-float animate-pop-in">
+                  <LazyEmojiPicker
                     width={300}
                     height={370}
                     lazyLoadEmojis
@@ -489,7 +667,7 @@ export default function MessageBubble({
               title="Reply"
               aria-label="Reply"
               onClick={() => onQuote?.(msg)}
-              className="rounded-lg p-2 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+              className="grid h-7 w-7 place-items-center rounded-md text-muted transition hover:bg-hover hover:text-ink"
             >
               <Reply size={16} />
             </button>
@@ -498,7 +676,7 @@ export default function MessageBubble({
                 title="Copy text"
                 aria-label="Copy message text"
                 onClick={() => copyText(msg.content)}
-                className="rounded-lg p-2 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                className="grid h-7 w-7 place-items-center rounded-md text-muted transition hover:bg-hover hover:text-ink"
               >
                 <Copy size={16} />
               </button>
@@ -508,13 +686,11 @@ export default function MessageBubble({
                 title={msg.pinnedAt ? "Unpin" : "Pin for everyone"}
                 aria-label={msg.pinnedAt ? "Unpin message" : "Pin message"}
                 onClick={() => onTogglePin?.(msg.id, !msg.pinnedAt)}
-                className={`rounded-lg p-2 transition ${
-                  msg.pinnedAt
-                    ? "bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300"
-                    : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                className={`grid h-7 w-7 place-items-center rounded-md transition ${
+                  msg.pinnedAt ? "bg-accent/15 text-accent-text" : "text-muted hover:bg-hover hover:text-ink"
                 }`}
               >
-                <Pin size={16} />
+                <Pin size={15} />
               </button>
             )}
             {!mine && onReport && (
@@ -522,33 +698,36 @@ export default function MessageBubble({
                 title="Report to moderators"
                 aria-label="Report message"
                 onClick={() => onReport(msg.id)}
-                className="rounded-lg p-2 text-zinc-600 hover:bg-red-50 hover:text-red-600 dark:text-zinc-300 dark:hover:bg-red-500/10"
+                className="grid h-7 w-7 place-items-center rounded-md text-muted transition hover:bg-red-500/10 hover:text-red-400"
               >
-                <Flag size={16} />
+                <Flag size={15} />
               </button>
             )}
             {mine && (
               <>
-                <span className="mx-0.5 h-4 w-px bg-zinc-200 dark:bg-zinc-700" />
+                <span className="mx-0.5 h-4 w-px bg-line" />
                 <button
                   title="Message info"
                   aria-label="Message info"
                   onClick={openInfo}
-                  className="rounded-lg p-2 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                  className="grid h-7 w-7 place-items-center rounded-md text-muted transition hover:bg-hover hover:text-ink"
                 >
                   <Info size={16} />
                 </button>
-                <button
-                  title="Edit"
-                  aria-label="Edit message"
-                  onClick={() => {
-                    setDraft(msg.content);
-                    setEditing(true);
-                  }}
-                  className="rounded-lg p-2 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
-                >
-                  <Pencil size={16} />
-                </button>
+                {/* a poll's content lives in its options — nothing to edit */}
+                {!msg.poll && (
+                  <button
+                    title="Edit"
+                    aria-label="Edit message"
+                    onClick={() => {
+                      setDraft(msg.content);
+                      setEditing(true);
+                    }}
+                    className="grid h-7 w-7 place-items-center rounded-md text-muted transition hover:bg-hover hover:text-ink"
+                  >
+                    <Pencil size={16} />
+                  </button>
+                )}
               </>
             )}
             {(mine || canModerate) && (
@@ -556,29 +735,31 @@ export default function MessageBubble({
                 title={mine ? "Delete" : "Delete (moderator)"}
                 aria-label="Delete message"
                 onClick={() => onDelete?.(msg.id)}
-                className="rounded-lg p-2 text-zinc-600 hover:bg-red-50 hover:text-red-600 dark:text-zinc-300 dark:hover:bg-red-500/10"
+                className="grid h-7 w-7 place-items-center rounded-md text-muted transition hover:bg-red-500/10 hover:text-red-400"
               >
-                <Trash2 size={16} />
+                <Trash2 size={15} />
               </button>
             )}
           </div>
         )}
 
-        {/* mobile tap actions — hover doesn't exist on touch */}
-        {!editing && !msg.pending && !msg.failed && (
-          <div className="absolute -bottom-3 right-2 md:hidden">
+        {/* mobile tap actions — hover doesn't exist on touch. The pill is
+            placed opposite the reaction chip (others chip left / mine right),
+            so it never covers the chip or the timestamp row. */}
+        {canAct && (
+          <div className={`absolute -bottom-2.5 md:hidden ${mine ? "left-1.5" : "right-1.5"}`}>
             <button
               onClick={() => setActionsOpen((o) => !o)}
               aria-label="Message options"
               aria-expanded={actionsOpen}
-              className="grid h-7 w-7 place-items-center rounded-full border border-zinc-200 bg-white text-zinc-500 shadow-bubble dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+              className="grid h-6 w-6 place-items-center rounded-full border border-line/60 bg-panel/90 text-muted/75 shadow-none backdrop-blur transition hover:text-ink active:scale-95"
             >
-              <MoreHorizontal size={16} />
+              <MoreHorizontal size={13} />
             </button>
             {actionsOpen && (
               <>
                 <div className="fixed inset-0 z-20" onClick={() => setActionsOpen(false)} />
-                <div className="absolute bottom-7 right-0 z-30 w-44 rounded-2xl border border-zinc-200 bg-white p-1.5 shadow-pop animate-pop-in dark:border-zinc-700 dark:bg-zinc-900">
+                <div className={`menu absolute bottom-7 z-30 w-44 animate-pop-in ${mine ? "left-0" : "right-0"}`}>
                   <div className="grid grid-cols-6 gap-0.5 px-1 py-1">
                     {QUICK.map((e) => (
                       <button
@@ -587,7 +768,7 @@ export default function MessageBubble({
                           onToggleReaction?.(msg.id, e);
                           setActionsOpen(false);
                         }}
-                        className="rounded-lg py-1 text-lg hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                        className="rounded-md py-1 text-lg hover:bg-hover"
                       >
                         {e}
                       </button>
@@ -595,16 +776,15 @@ export default function MessageBubble({
                   </div>
                   <button
                     onClick={() => setPickerOpen((o) => !o)}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-sm text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                    className="menu-item"
                   >
                     <SmilePlus size={16} /> More reactions
                   </button>
                   {pickerOpen && (
                     <>
                       <div className="fixed inset-0 z-0" onClick={() => setPickerOpen(false)} />
-                      <div className="absolute bottom-7 right-0 z-10 overflow-hidden rounded-2xl shadow-pop animate-pop-in">
-                        <EmojiPicker
-                          theme={document.documentElement.classList.contains("dark") ? "dark" : "light"}
+                      <div className="absolute bottom-7 right-0 z-10 overflow-hidden rounded-2xl shadow-float animate-pop-in">
+                        <LazyEmojiPicker
                           width={300}
                           height={370}
                           lazyLoadEmojis
@@ -624,7 +804,7 @@ export default function MessageBubble({
                       onQuote?.(msg);
                       setActionsOpen(false);
                     }}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-sm text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                    className="menu-item py-2"
                   >
                     <Reply size={16} /> Reply
                   </button>
@@ -634,7 +814,7 @@ export default function MessageBubble({
                         copyText(msg.content);
                         setActionsOpen(false);
                       }}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-sm text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                      className="menu-item py-2"
                     >
                       <Copy size={16} /> Copy
                     </button>
@@ -645,29 +825,31 @@ export default function MessageBubble({
                         onTogglePin?.(msg.id, !msg.pinnedAt);
                         setActionsOpen(false);
                       }}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-sm text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                      className="menu-item py-2"
                     >
                       <Pin size={16} /> {msg.pinnedAt ? "Unpin" : "Pin"}
                     </button>
                   )}
                   {mine && (
                     <>
-                      <div className="my-1 h-px bg-zinc-100 dark:bg-zinc-800" />
-                      <button
-                        onClick={() => {
-                          setDraft(msg.content);
-                          setEditing(true);
-                          setActionsOpen(false);
-                        }}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-sm text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
-                      >
-                        <Pencil size={16} /> Edit
-                      </button>
+                      <div className="my-1 h-px bg-line/80" />
+                      {!msg.poll && (
+                        <button
+                          onClick={() => {
+                            setDraft(msg.content);
+                            setEditing(true);
+                            setActionsOpen(false);
+                          }}
+                          className="menu-item py-2"
+                        >
+                          <Pencil size={16} /> Edit
+                        </button>
+                      )}
                       <button
                         onClick={() => {
                           openInfo();
                         }}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-sm text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                        className="menu-item py-2"
                       >
                         <Info size={16} /> Info
                       </button>
@@ -679,7 +861,7 @@ export default function MessageBubble({
                         onDelete?.(msg.id);
                         setActionsOpen(false);
                       }}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-sm text-red-600 hover:bg-red-50 dark:hover:bg-red-500/10"
+                      className="menu-item text-red-400 hover:bg-red-500/10 hover:text-red-300"
                     >
                       <Trash2 size={16} /> {mine ? "Delete" : "Delete (moderator)"}
                     </button>
@@ -692,14 +874,14 @@ export default function MessageBubble({
                             onReport(msg.id);
                             setActionsOpen(false);
                           }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-sm text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                          className="menu-item py-2"
                         >
                           <Flag size={16} /> Report
                         </button>
                       )}
                       <button
                         onClick={() => setActionsOpen(false)}
-                        className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-[13px] text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[11px] text-muted transition hover:bg-hover hover:text-ink"
                       >
                         <X size={16} /> Close
                       </button>
@@ -714,24 +896,20 @@ export default function MessageBubble({
 
       {infoOpen && (
         <div
-          className="fixed inset-0 z-50 grid place-items-center bg-zinc-950/40 p-4 backdrop-blur-[2px] animate-fade-in"
+          className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4 backdrop-blur-[2px] animate-fade-in"
           onClick={() => setInfoOpen(false)}
           role="dialog"
           aria-modal="true"
           aria-label="Message info"
         >
           <div
-            className="w-full max-w-sm rounded-3xl border border-zinc-200 bg-white p-5 shadow-pop animate-pop-in dark:border-zinc-700 dark:bg-zinc-900"
+            className="w-full max-w-sm rounded-2xl border border-line bg-shell p-5 shadow-float animate-pop-in"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-[15px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">Message info</h3>
-              <button
-                onClick={() => setInfoOpen(false)}
-                className="rounded-lg p-2 text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
-                aria-label="Close"
-              >
-                <X size={19} />
+              <h3 className="text-[13.5px] font-semibold tracking-tight text-ink">Message info</h3>
+              <button type="button" onClick={() => setInfoOpen(false)} className="icon-btn-sm" aria-label="Close">
+                <X size={17} />
               </button>
             </div>
             {infoLoading ? (
@@ -741,21 +919,21 @@ export default function MessageBubble({
                 <div className="skeleton h-3 w-3/5 rounded-full" />
               </div>
             ) : !info ? (
-              <p className="py-6 text-center text-[13px] text-zinc-500">Couldn't load info.</p>
+              <p className="py-6 text-center text-[11.5px] text-muted">Couldn't load info.</p>
             ) : (
               <div className="mt-3 space-y-4">
                 <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                  <p className="text-[9.5px] font-semibold uppercase tracking-[0.12em] text-ok">
                     Read by · {info.readBy.length}
                   </p>
                   {info.readBy.length === 0 ? (
-                    <p className="mt-1 text-[13px] text-zinc-500">No one yet.</p>
+                    <p className="mt-1 text-[11.5px] text-muted">No one yet.</p>
                   ) : (
                     <ul className="mt-1.5 space-y-1.5">
                       {info.readBy.map((r) => (
-                        <li key={r.userId} className="flex items-baseline justify-between gap-2 text-[13px]">
-                          <span className="font-medium text-zinc-800 dark:text-zinc-100">{r.username}</span>
-                          <span className="text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
+                        <li key={r.userId} className="flex items-baseline justify-between gap-2 text-[11.5px]">
+                          <span className="font-medium text-ink">{r.username}</span>
+                          <span className="text-[9.5px] tabular-nums text-muted">
                             {formatTime(r.readAt)} · <TimeAgo iso={r.readAt} />
                           </span>
                         </li>
@@ -764,15 +942,15 @@ export default function MessageBubble({
                   )}
                 </div>
                 <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                  <p className="text-[9.5px] font-semibold uppercase tracking-[0.12em] text-muted">
                     Delivered to · {info.deliveredTo.length}
                   </p>
                   {info.deliveredTo.length === 0 ? (
-                    <p className="mt-1 text-[13px] text-zinc-500">Everyone has read it.</p>
+                    <p className="mt-1 text-[11.5px] text-muted">Everyone has read it.</p>
                   ) : (
                     <ul className="mt-1.5 space-y-1.5">
                       {info.deliveredTo.map((u) => (
-                        <li key={u.userId} className="text-[13px] font-medium text-zinc-800 dark:text-zinc-100">
+                        <li key={u.userId} className="text-[11.5px] font-medium text-ink">
                           {u.username}
                         </li>
                       ))}

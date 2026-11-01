@@ -24,7 +24,7 @@ export default function ChannelAvatar({ channel, size = 44, tileClass = "" }) {
     <span
       style={dim}
       className={`grid shrink-0 place-items-center ${radius} ${
-        tileClass || "bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300"
+        tileClass || "bg-accent/10 text-accent-text ring-1 ring-accent/15"
       }`}
       aria-hidden
     >

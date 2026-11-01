@@ -19,15 +19,70 @@ model User {
   // server-wide moderator: can delete any message, see all reports
   isAdmin      Boolean         @default(false)
 
+  // custom status (Slack-style): emoji + text with an optional auto-clear
+  statusEmoji   String?
+  statusText    String?
+  statusClearAt DateTime?
+
+  // two-factor auth: TOTP secret (set while enabling), enabled flag, and
+  // bcrypt-hashed backup codes as a JSON array (shown once at enable time)
+  totpSecret  String?
+  totpEnabled Boolean         @default(false)
+  backupCodes String?
+
+  // Instagram-style privacy: a private account hides its presence, last-seen
+  // and custom status from everyone except accepted followers (and vice
+  // versa), and only appears in discovery for people it has a follow edge
+  // with. Messages still arrive — they land in the recipient's requests.
+  isPrivate   Boolean         @default(false)
+
+  sessions     Session[]
+  pushSubs     PushSubscription[]
+  polls        Poll[]
+  pollVotes    PollVote[]
+
   messages     Message[]
   reactions    Reaction[]
   receipts     MessageReceipt[]
   memberships  ChannelMember[]
   mentions     Mention[]
+  uploads      Upload[]
   pinnedMessages Message[]      @relation("MessagePins")
   blocking     UserBlock[]     @relation("blocker")
   blockedBy    UserBlock[]     @relation("blocked")
+  following    Follow[]        @relation("FollowAsFollower")  // edges where I follow
+  followers    Follow[]        @relation("FollowAsFollowing") // edges where they follow me
   reports      MessageReport[]
+}
+
+// One row per signed-in device/browser. The JWT carries the session id
+// (claim `sid`), so revoking a row kills that device's token on its next
+// request instead of waiting out the 7-day expiry.
+model Session {
+  id         String    @id @default(uuid())
+  userId     String
+  userAgent  String? // truncated UA, shown in the "devices" list
+  ip         String? // truncated; helps recognize a device, never shown raw
+  createdAt  DateTime  @default(now())
+  lastSeenAt DateTime  @default(now())
+  revokedAt  DateTime?
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// Web-push subscription (one per browser endpoint). Rows with dead
+// endpoints are deleted when web-push reports 404/410.
+model PushSubscription {
+  id        String   @id @default(uuid())
+  userId    String
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }
 
 // one-directional user block: blocker cannot DM blocked (and vice versa
@@ -41,6 +96,25 @@ model UserBlock {
   blocked   User     @relation("blocked", fields: [blockedId], references: [id], onDelete: Cascade)
 
   @@unique([blockerId, blockedId])
+}
+
+// Instagram-style follow edge. `accepted` is a normal follow (instant for
+// public accounts); `pending` is a request against a private account. The
+// edge drives discovery visibility, presence privacy, and the DM rule: your
+// message lands in someone's inbox only once THEY follow you — otherwise it
+// sits in their message requests until accepted (or the thread is re-opened
+// by replying, messaging, or following back).
+model Follow {
+  id          String   @id @default(uuid())
+  followerId  String
+  followingId String
+  status      String   @default("accepted") // accepted | pending
+  createdAt   DateTime @default(now())
+  follower    User     @relation("FollowAsFollower", fields: [followerId], references: [id], onDelete: Cascade)
+  following   User     @relation("FollowAsFollowing", fields: [followingId], references: [id], onDelete: Cascade)
+
+  @@unique([followerId, followingId])
+  @@index([followingId])
 }
 
 // a member flags a message for moderators; group admins see their channel's
@@ -62,6 +136,13 @@ model Channel {
   id        String          @id @default(uuid())
   name      String?
   isGroup   Boolean         @default(false)
+  // canonical sorted pair of user ids for DMs ("a:b"); unique so two
+  // simultaneous "new chat" requests can't create duplicate conversations.
+  // NULL for groups (SQLite allows many NULLs in a unique index).
+  dmKey     String?         @unique
+  // public rooms (the seeded #general) are auto-joined by every new account.
+  // Private groups must stay private — this flag is what makes that possible.
+  isPublic  Boolean         @default(false)
   // when true, only admins can add members (default: everyone can)
   onlyAdminsCanAdd Boolean    @default(false)
   // group rooms may carry an uploaded picture (/uploads/... url)
@@ -70,6 +151,7 @@ model Channel {
 
   members   ChannelMember[]
   messages  Message[]
+  polls     Poll[]
 }
 
 model ChannelMember {
@@ -79,6 +161,13 @@ model ChannelMember {
   role      String  @default("MEMBER") // ADMIN or MEMBER (groups; DMs ignore)
   muted     Boolean @default(false) // per-user conversation mute (mine only)
   archived  Boolean @default(false) // per-user sidebar archive (mine only)
+  // DM request state (groups are always accepted). `acceptedAt` null means
+  // this member hasn't taken the conversation into their inbox yet — it
+  // shows in their "Message requests" section. `hiddenAt` marks a declined
+  // request: gone from their side entirely (reads/sends/fan-out all stop;
+  // messaging them again, or following each other, re-opens it).
+  acceptedAt DateTime?
+  hiddenAt   DateTime?
   createdAt DateTime @default(now())
   user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
   channel   Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
@@ -102,6 +191,7 @@ model Message {
   channel Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
   reactions Reaction[]
   attachment Attachment?
+  poll     Poll?
   receipts MessageReceipt[]
 
   // quote-reply: the original survives as a stub if the target is deleted
@@ -184,4 +274,71 @@ model MessageReceipt {
 
   @@unique([messageId, userId])
   @@index([messageId])
+  // receipt sweeps look a reader's rows up by userId (fully-read flips,
+  // per-user cleanup) — without this the scan walks the whole table
+  @@index([userId])
+}
+
+// A poll travels WITH its message (1:1) — history, paging, fan-out and the
+// sidebar preview all come free that way. Votes are one-per-person (a new
+// vote moves the old one), which keeps every result a clean percentage bar.
+model Poll {
+  id        String    @id @default(uuid())
+  channelId String
+  creatorId String
+  messageId String?   @unique
+  question  String
+  closedAt  DateTime?
+  createdAt DateTime  @default(now())
+
+  channel   Channel   @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  creator   User      @relation(fields: [creatorId], references: [id], onDelete: Cascade)
+  message   Message?  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  options   PollOption[]
+  votes     PollVote[]
+
+  @@index([channelId])
+}
+
+model PollOption {
+  id     String @id @default(uuid())
+  pollId String
+  text   String
+  order  Int    @default(0)
+
+  poll   Poll   @relation(fields: [pollId], references: [id], onDelete: Cascade)
+  votes  PollVote[]
+
+  @@index([pollId])
+}
+
+model PollVote {
+  id        String   @id @default(uuid())
+  pollId    String
+  optionId  String
+  userId    String
+  createdAt DateTime @default(now())
+
+  poll      Poll       @relation(fields: [pollId], references: [id], onDelete: Cascade)
+  option    PollOption @relation(fields: [optionId], references: [id], onDelete: Cascade)
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([pollId, userId]) // one vote per person; re-voting moves it
+  @@index([optionId])
+}
+
+// One row per stored file. Gives the /uploads gate an owner (so a freshly
+// uploaded file is viewable before it is sent) and lets us tell "unattached
+// preview" apart from "someone guessed the filename".
+model Upload {
+  id         String   @id @default(uuid())
+  filename   String   @unique
+  uploaderId String
+  mimeType   String
+  size       Int
+  createdAt  DateTime @default(now())
+  uploader   User     @relation(fields: [uploaderId], references: [id], onDelete: Cascade)
+
+  @@index([uploaderId])
 }

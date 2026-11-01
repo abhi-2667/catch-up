@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { BrowserRouter, Routes, Route, useNavigate, useParams } from "react-router-dom";
+import { BrowserRouter, Routes, Route, useLocation, useNavigate, useParams } from "react-router-dom";
 import { MessageCircleHeart } from "lucide-react";
 import { useAuth } from "./context/AuthContext.jsx";
 import { SocketProvider, useSocket } from "./context/SocketContext.jsx";
@@ -9,9 +9,13 @@ import AuthPage from "./components/AuthPage.jsx";
 import Sidebar from "./components/Sidebar.jsx";
 import ChatView from "./components/ChatView.jsx";
 import Lightbox from "./components/Lightbox.jsx";
-import CommandPalette from "./components/CommandPalette.jsx";
+import SettingsModal from "./components/SettingsModal.jsx";
+import NoteEditor from "./components/NoteEditor.jsx";
+import CommandPalette, { rememberRecent } from "./components/CommandPalette.jsx";
 import UserProfileCard from "./components/UserProfileCard.jsx";
 import Toaster from "./components/Toaster.jsx";
+import ConfirmDialog from "./components/ConfirmDialog.jsx";
+import { confirmDialog } from "./lib/confirm.js";
 import { toast } from "./lib/toast.js";
 import { playReceive, playSend } from "./lib/sound.js";
 
@@ -41,7 +45,19 @@ function Shell() {
   const { user, loading } = useAuth();
   const { socket, connected } = useSocket() ?? {};
   const navigate = useNavigate();
-  const { channelId: urlChannelId } = useParams();
+  const location = useLocation();
+  const { channelId: urlChannelId, username: profileHandle } = useParams();
+  const onSettingsRoute = location.pathname === "/settings";
+
+  // Logging out (or an expired session) must also leave protected routes such
+  // as /settings. Without this, the sign-in screen sits on /settings and the
+  // next successful login drops the user straight back into settings.
+  useEffect(() => {
+    if (!loading && !user && location.pathname !== "/") {
+      navigate("/", { replace: true });
+    }
+  }, [loading, user, location.pathname, navigate]);
+
   const [channels, setChannels] = useState([]);
   const [channelsLoaded, setChannelsLoaded] = useState(false);
   const [users, setUsers] = useState([]);
@@ -52,12 +68,20 @@ function Shell() {
   const activeIdRef = useRef(null);
   activeIdRef.current = activeId;
   const typingTimersRef = useRef({});
+  useEffect(
+    () => () => {
+      for (const t of Object.values(typingTimersRef.current)) clearTimeout(t);
+      typingTimersRef.current = {};
+    },
+    []
+  );
   // message ids whose side effects (badge/sound/notification) already ran —
   // guards against any duplicate delivery slipping through (room/direct race)
   const seenIdsRef = useRef(new Set());
   // per-channel paging metadata: { hasMore, hasMoreAfter }
   const [pageInfo, setPageInfo] = useState({});
   const [loadingOlder, setLoadingOlder] = useState({});
+  const [loadingNewer, setLoadingNewer] = useState({});
   const loadBusyRef = useRef(new Set()); // in-flight loadOlder channels
   // message to briefly highlight + scroll to (jump from a search result)
   const [jumpId, setJumpId] = useState(null);
@@ -74,16 +98,70 @@ function Shell() {
   const [blockedUsers, setBlockedUsers] = useState([]);
   // Cmd/Ctrl+K command palette
   const [paletteOpen, setPaletteOpen] = useState(false);
+  // standalone note composer (opened from your own bubble in the Notes rail)
+  const [noteEditorOpen, setNoteEditorOpen] = useState(false);
+  // Settings is a real route (/settings), not a modal. Remember the chat we
+  // came from so the back button returns there even though /settings has no
+  // channel id.
+  const settingsReturnRef = useRef("/");
+  const openSettings = useCallback(() => {
+    if (location.pathname === "/settings") return;
+    settingsReturnRef.current = location.pathname.startsWith("/c/")
+      ? location.pathname
+      : activeId
+        ? `/c/${activeId}`
+        : "/";
+    navigate("/settings");
+  }, [activeId, location.pathname, navigate]);
+  const closeSettings = useCallback(() => {
+    navigate(settingsReturnRef.current || "/", { replace: true });
+  }, [navigate]);
+  // bumped whenever the social graph changes (follow/unfollow/etc.) so the
+  // sidebar's "people you may know" rail refetches fresh suggestions
+  const [peopleRefreshKey, setPeopleRefreshKey] = useState(0);
   const openLightbox = useCallback((att) => setLightbox(att), []);
+  // Profile card data: painted instantly from what the app already knows,
+  // then upgraded with the server's follow relation + counts — and re-pulled
+  // after every follow/unfollow/accept so the buttons never go stale.
+  const profileUserRef = useRef(null);
+  profileUserRef.current = profileUser;
+  const refreshProfileCard = useCallback(async (userId) => {
+    if (!userId) return;
+    try {
+      const p = await api.userProfile(userId);
+      setProfileUser((cur) =>
+        cur && cur.id === p.user.id ? { ...cur, ...p.user, counts: p.counts, relation: p.relation } : cur
+      );
+    } catch {
+      /* keep the lightweight version if the fetch dies */
+    }
+  }, []);
   const openProfile = useCallback(
     (sender) => {
       if (!sender?.id) return;
-      // enrich with presence/relationship from the users list when available
+      // instant paint from the local users list, then enrich from the server
       const full = users.find((u) => u.id === sender.id);
       setProfileUser({ ...sender, ...full });
+      refreshProfileCard(sender.id);
     },
-    [users]
+    [users, refreshProfileCard]
   );
+  // /u/:username — the shareable profile link opens the same card
+  useEffect(() => {
+    if (!user || !profileHandle) return;
+    let alive = true;
+    api
+      .userProfile(profileHandle)
+      .then((p) => {
+        if (alive) setProfileUser({ ...p.user, counts: p.counts, relation: p.relation });
+      })
+      .catch(() => {
+        if (alive) toast("User not found.", "error");
+      });
+    return () => {
+      alive = false;
+    };
+  }, [profileHandle, user?.id]);
 
   const refreshChannels = useCallback(async () => {
     try {
@@ -130,6 +208,58 @@ function Shell() {
     }
   }, []);
 
+  // ---- social graph actions (profile card buttons) ----
+  const runSocial = useCallback(
+    async (fn) => {
+      try {
+        await fn();
+      } catch (e) {
+        toast(e.message, "error");
+      } finally {
+        // any graph change (follow/unfollow/accept/decline) reshuffles the
+        // sidebar's "people you may know" rail — refetch it
+        setPeopleRefreshKey((k) => k + 1);
+      }
+    },
+    []
+  );
+  const handleFollow = useCallback(
+    (id) => runSocial(async () => { await api.followUser(id); await refreshProfileCard(id); refreshUsers(); }),
+    [runSocial, refreshProfileCard, refreshUsers]
+  );
+  const handleUnfollow = useCallback(
+    (id) => runSocial(async () => { await api.unfollowUser(id); await refreshProfileCard(id); refreshUsers(); }),
+    [runSocial, refreshProfileCard, refreshUsers]
+  );
+  const handleAcceptFollow = useCallback(
+    (id) => runSocial(async () => { await api.acceptFollow(id); await refreshProfileCard(id); refreshUsers(); }),
+    [runSocial, refreshProfileCard, refreshUsers]
+  );
+  const handleDeclineFollow = useCallback(
+    (id) => runSocial(async () => { await api.declineFollow(id); await refreshProfileCard(id); refreshUsers(); }),
+    [runSocial, refreshProfileCard, refreshUsers]
+  );
+
+  // ---- message requests (ChatView banner) ----
+  const handleAcceptRequest = useCallback(async (channelId) => {
+    try {
+      await api.acceptRequest(channelId);
+      setChannels((prev) => prev.map((c) => (c.id === channelId ? { ...c, isRequest: false } : c)));
+      toast("Message request accepted", "success");
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  }, []);
+  const handleDeclineRequest = useCallback(async (channelId) => {
+    try {
+      await api.declineRequest(channelId);
+      // the server fans channel:removed to my own rooms — removal and
+      // deselect ride that event; no local bookkeeping needed
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  }, []);
+
   // initial load
   useEffect(() => {
     if (!user) return;
@@ -147,9 +277,10 @@ function Shell() {
       .then(({ messages, hasMore }) => {
         setMessagesByChannel((prev) => ({ ...prev, [activeId]: dedupeMessages(messages) }));
         setPageInfo((prev) => ({ ...prev, [activeId]: { hasMore: !!hasMore } }));
+        // REST read already records receipts AND broadcasts messages_read —
+        // no need to also emit mark_read (that double the writes + fan-out)
         return api.markRead(activeId).catch(() => {});
       })
-      .then(() => socket.emit("mark_read", { channelId: activeId }))
       .catch(console.error);
     return () => socket.emit("leave_room", activeId);
   }, [socket, activeId]);
@@ -216,9 +347,9 @@ function Shell() {
         return { ...prev, [msg.channelId]: cur.filter((n) => n !== msg.sender?.username) };
       });
       // if it's the open room and not mine, mark read immediately
+      // (the REST call broadcasts messages_read itself — no socket emit)
       if (activeIdRef.current === msg.channelId && msg.senderId !== user?.id) {
         api.markRead(msg.channelId).catch(() => {});
-        socket.emit("mark_read", { channelId: msg.channelId });
       }
     };
 
@@ -320,14 +451,20 @@ function Shell() {
       );
     };
 
-    const onPresence = ({ userId: uid, status, lastSeen }) => {
-      setPresence((prev) => ({ ...prev, [uid]: { status, lastSeen } }));
-      setUsers((prev) => prev.map((u) => (u.id === uid ? { ...u, status, lastSeen } : u)));
+    const onPresence = ({ userId: uid, status, lastSeen, statusEmoji, statusText, statusClearAt }) => {
+      // merge rather than replace: connect-time emissions may omit the
+      // custom-status fields, and those must not erase ones we already have
+      const extra =
+        statusEmoji !== undefined || statusText !== undefined || statusClearAt !== undefined
+          ? { statusEmoji, statusText, statusClearAt }
+          : {};
+      setPresence((prev) => ({ ...prev, [uid]: { status, lastSeen, ...extra } }));
+      setUsers((prev) => prev.map((u) => (u.id === uid ? { ...u, status, lastSeen, ...extra } : u)));
       setChannels((prev) =>
         prev.map((c) => ({
           ...c,
-          peer: c.peer?.id === uid ? { ...c.peer, status, lastSeen } : c.peer,
-          members: (c.members ?? []).map((m) => (m.id === uid ? { ...m, status, lastSeen } : m)),
+          peer: c.peer?.id === uid ? { ...c.peer, status, lastSeen, ...extra } : c.peer,
+          members: (c.members ?? []).map((m) => (m.id === uid ? { ...m, status, lastSeen, ...extra } : m)),
         }))
       );
     };
@@ -421,18 +558,56 @@ function Shell() {
       }));
     };
 
+    // live poll bars — votes and close/reopen broadcast the whole poll
+    const onPoll = ({ messageId, channelId, poll }) => {
+      if (!messageId || !poll) return;
+      setMessagesByChannel((prev) => ({
+        ...prev,
+        [channelId]: (prev[channelId] ?? []).map((m) =>
+          m.id === messageId ? { ...m, poll } : m
+        ),
+      }));
+      // keep the sidebar preview in step (question text doesn't change,
+      // but closed polls no longer show vote hints in some previews)
+      setChannels((prev) =>
+        prev.map((c) =>
+          c.lastMessage?.id === messageId && c.lastMessage?.poll
+            ? { ...c, lastMessage: { ...c.lastMessage, poll } }
+            : c
+        )
+      );
+    };
+
+    // follow-graph live updates: refresh the directory, re-pull an open
+    // profile card, and announce incoming follows (your own stay quiet)
+    const onFollow = async ({ actorId, targetId, state, actorUsername }) => {
+      refreshUsers();
+      const cur = profileUserRef.current;
+      if (cur && (cur.id === actorId || cur.id === targetId)) refreshProfileCard(cur.id);
+      if (actorId && actorId !== user?.id && (state === "accepted" || state === "pending")) {
+        toast(
+          state === "pending"
+            ? `${actorUsername ?? "Someone"} sent you a follow request`
+            : `${actorUsername ?? "Someone"} started following you`,
+          "success"
+        );
+      }
+    };
+
     socket.on("receive_message", onMessage);
     socket.on("mention", onMention);
     socket.on("message:pin", onPin);
     socket.on("message_updated", onUpdated);
     socket.on("message_deleted", onDeleted);
     socket.on("reaction_updated", onReaction);
+    socket.on("poll_updated", onPoll);
     socket.on("typing", onTyping);
     socket.on("messages_read", onRead);
     socket.on("presence:update", onPresence);
     socket.on("channel:new", onChannelNew);
     socket.on("channel:updated", onChannelUpdated);
     socket.on("channel:removed", onChannelRemoved);
+    socket.on("follow:updated", onFollow);
     socket.on("connect", onConnect);
     return () => {
       socket.off("receive_message", onMessage);
@@ -441,19 +616,37 @@ function Shell() {
       socket.off("message_updated", onUpdated);
       socket.off("message_deleted", onDeleted);
       socket.off("reaction_updated", onReaction);
+      socket.off("poll_updated", onPoll);
       socket.off("typing", onTyping);
       socket.off("messages_read", onRead);
       socket.off("presence:update", onPresence);
       socket.off("channel:new", onChannelNew);
       socket.off("channel:updated", onChannelUpdated);
       socket.off("channel:removed", onChannelRemoved);
+      socket.off("follow:updated", onFollow);
       socket.off("connect", onConnect);
     };
-  }, [socket, user?.id, refreshChannels, refreshUsers, selectChannel]);
+  }, [socket, user?.id, refreshChannels, refreshUsers, selectChannel, refreshProfileCard]);
+
+  // A notification click while this window is already open reaches us via
+  // the service worker's postMessage (the SW can't navigate the page itself).
+  // Cold starts are handled by the /c/:channelId deep link the SW opens.
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    const onSwMessage = (event) => {
+      const data = event.data;
+      if (data?.type === "hearth:open-channel" && typeof data.channelId === "string") {
+        selectChannel(data.channelId);
+      }
+    };
+    navigator.serviceWorker.addEventListener("message", onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener("message", onSwMessage);
+  }, [selectChannel]);
 
   // apply a channel open to the UI state (badge clear + unread anchor)
   const openChannel = useCallback((id) => {
     setActiveId(id);
+    rememberRecent(id); // feeds the palette's "Recent" section
     setChannels((prev) => prev.map((c) => (c.id === id ? { ...c, unread: 0, mentions: 0 } : c)));
     // capture the unread anchor before mark-read wipes the counts
     const c = channelsRef.current.find((x) => x.id === id);
@@ -482,10 +675,15 @@ function Shell() {
         e.preventDefault();
         setPaletteOpen((o) => !o);
       }
+      // Cmd/Ctrl+, opens settings (the standard app-settings shortcut)
+      if ((e.metaKey || e.ctrlKey) && e.key === ",") {
+        e.preventDefault();
+        openSettings();
+      }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [openSettings]);
 
   // ---- history paging: fetch the page older than the first loaded message ----
   const loadOlder = useCallback(async (channelId, before, beforeId) => {
@@ -506,6 +704,32 @@ function Shell() {
     } finally {
       loadBusyRef.current.delete(channelId);
       setLoadingOlder((prev) => ({ ...prev, [channelId]: false }));
+    }
+  }, []);
+
+  // ---- forward paging: fetch the page NEWER than the last loaded message.
+  // Used after a jump-to-search-result leaves newer history unloaded
+  // (hasMoreAfter). Appends in order so the list stays contiguous.
+  const loadNewer = useCallback(async (channelId, after, afterId) => {
+    if (!channelId || !after || loadBusyRef.current.has(`new:${channelId}`)) return;
+    loadBusyRef.current.add(`new:${channelId}`);
+    setLoadingNewer((prev) => ({ ...prev, [channelId]: true }));
+    try {
+      const { messages: newer, hasMoreAfter } = await api.messages(channelId, { after, afterId, limit: 50 });
+      setMessagesByChannel((prev) => {
+        const merged = dedupeMessages([...(prev[channelId] ?? []), ...newer]);
+        merged.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+        return { ...prev, [channelId]: merged };
+      });
+      setPageInfo((prev) => ({
+        ...prev,
+        [channelId]: { ...prev[channelId], hasMoreAfter: !!hasMoreAfter },
+      }));
+    } catch (e) {
+      console.error(e);
+    } finally {
+      loadBusyRef.current.delete(`new:${channelId}`);
+      setLoadingNewer((prev) => ({ ...prev, [channelId]: false }));
     }
   }, []);
 
@@ -592,9 +816,13 @@ function Shell() {
       const text = (content ?? "").trim();
       // empty captions are legal on messages with attachments (server enforces)
       if (socket?.connected) {
-        socket.emit("edit_message", { messageId, content: text }, (updated) => {
+        try {
+          const updated = await emitAck(socket, "edit_message", { messageId, content: text });
           if (updated?.id) upsertMessage(updated);
-        });
+          else if (updated?.error) toast(updated.error, "error");
+        } catch {
+          toast("Edit didn't go through — try again", "error");
+        }
       } else {
         const { message } = await api.editMessage(messageId, text);
         upsertMessage(message);
@@ -606,9 +834,13 @@ function Shell() {
   const handleDelete = useCallback(
     async (messageId) => {
       if (socket?.connected) {
-        socket.emit("delete_message", { messageId }, (payload) => {
+        try {
+          const payload = await emitAck(socket, "delete_message", { messageId });
           if (payload?.message) upsertMessage(payload.message);
-        });
+          else if (payload?.error) toast(payload.error, "error");
+        } catch {
+          toast("Delete didn't go through — try again", "error");
+        }
       } else {
         const { message } = await api.deleteMessage(messageId);
         upsertMessage(message);
@@ -653,6 +885,48 @@ function Shell() {
       toast(e?.message || "Couldn't update the pin.", "error");
     }
   }, []);
+
+  // Poll votes/close go over REST (works even while the socket reconnects)
+  // and the server fans poll_updated out to the whole room — including me —
+  // so the local update below is only the offline fallback.
+  const applyPoll = useCallback((channelId, messageId, poll) => {
+    if (!channelId || !messageId || !poll) return;
+    setMessagesByChannel((prev) => ({
+      ...prev,
+      [channelId]: (prev[channelId] ?? []).map((m) => (m.id === messageId ? { ...m, poll } : m)),
+    }));
+    setChannels((prev) =>
+      prev.map((c) =>
+        c.lastMessage?.id === messageId && c.lastMessage?.poll
+          ? { ...c, lastMessage: { ...c.lastMessage, poll } }
+          : c
+      )
+    );
+  }, []);
+
+  const handleVotePoll = useCallback(
+    async (messageId, optionId) => {
+      try {
+        const { messageId: mid, channelId, poll } = await api.votePoll(messageId, optionId);
+        applyPoll(channelId, mid, poll);
+      } catch (e) {
+        toast(e?.message || "Couldn't register your vote.", "error");
+      }
+    },
+    [applyPoll]
+  );
+
+  const handleClosePoll = useCallback(
+    async (messageId, closed) => {
+      try {
+        const { messageId: mid, channelId, poll } = await api.closePoll(messageId, closed);
+        applyPoll(channelId, mid, poll);
+      } catch (e) {
+        toast(e?.message || "Couldn't update the poll.", "error");
+      }
+    },
+    [applyPoll]
+  );
 
   // ---- reliable-send lifecycle (optimistic pending → ack → failed/retry) ----
   const handlePending = useCallback((temp) => {
@@ -725,30 +999,29 @@ function Shell() {
   );
 
   // ---- read state + per-conversation mute ----
-  const handleMarkRead = useCallback(
-    async (channelId) => {
-      try {
-        await api.markRead(channelId);
-        socket?.emit("mark_read", { channelId });
-        setChannels((prev) => prev.map((c) => (c.id === channelId ? { ...c, unread: 0 } : c)));
-      } catch {
-        toast("Couldn't mark as read", "error");
-      }
-    },
-    [socket]
-  );
+  const handleMarkRead = useCallback(async (channelId) => {
+    try {
+      // REST read records receipts AND broadcasts messages_read — the old
+      // paired socket.emit("mark_read") doubled the writes and fan-out
+      await api.markRead(channelId);
+      setChannels((prev) => prev.map((c) => (c.id === channelId ? { ...c, unread: 0 } : c)));
+    } catch {
+      toast("Couldn't mark as read", "error");
+    }
+  }, []);
 
   const handleMarkAllRead = useCallback(async () => {
     try {
+      // read-all iterates every channel, recording receipts and broadcasting
+      // messages_read each — the old extra mark_read emit for the open chat
+      // was a duplicate of work it already did
       await api.readAll();
-      const open = activeIdRef.current;
-      if (open) socket?.emit("mark_read", { channelId: open });
       setChannels((prev) => prev.map((c) => ({ ...c, unread: 0 })));
       toast("All conversations marked as read", "success");
     } catch {
       toast("Couldn't mark everything as read", "error");
     }
-  }, [socket]);
+  }, []);
 
   const handleToggleMute = useCallback(async (channelId, muted) => {
     // optimistic — mute is a personal switch, no one else sees it
@@ -776,7 +1049,14 @@ function Shell() {
     async (channelId) => {
       const c = channelsRef.current.find((x) => x.id === channelId);
       if (!c || c.isGroup) return; // groups leave, they don't get deleted
-      if (!window.confirm(`Delete your conversation with ${c.name}? This removes it for both of you.`)) return;
+      const ok = await confirmDialog({
+        title: "Delete this conversation?",
+        message: `Your conversation with ${c.name} — messages, receipts, everything — is removed for both of you. This can't be undone.`,
+        confirmLabel: "Delete conversation",
+        cancelLabel: "Keep it",
+        danger: true,
+      });
+      if (!ok) return;
       try {
         await api.deleteChannel(channelId);
         // live cleanup also arrives via channel:removed; do it locally too
@@ -792,9 +1072,9 @@ function Shell() {
 
   const handleRetry = useCallback(
     async (msg) => {
-      const { clientId, channelId, content, attachment } = msg;
-      // attachment-only messages are retryable too — keep the descriptor
-      if (!clientId || (!content && !attachment)) return;
+      const { clientId, channelId, content, attachment, poll } = msg;
+      // attachment-only AND poll-only messages are retryable too
+      if (!clientId || (!content && !attachment && !poll)) return;
       setMessagesByChannel((prev) => ({
         ...prev,
         [channelId]: (prev[channelId] ?? []).map((m) =>
@@ -807,6 +1087,12 @@ function Shell() {
           content,
           clientId,
           ...(attachment ? { attachment } : {}),
+          // keep the quote-reply when retrying a failed reply
+          ...(msg.replyTo?.id ? { replyToId: msg.replyTo.id } : {}),
+          // server re-validates the draft, so hand back plain strings
+          ...(poll
+            ? { poll: { question: poll.question, options: (poll.options ?? []).map((o) => o.text) } }
+            : {}),
         });
         if (real?.id) handleAcked(clientId, real);
         else handleFailed(clientId, real?.error);
@@ -914,11 +1200,11 @@ function Shell() {
 
   if (loading) {
     return (
-      <div className="grid h-full place-items-center bg-zinc-50 dark:bg-zinc-950">
+      <div className="grid h-full place-items-center bg-app">
         <div className="w-full max-w-md px-6">
           <div className="flex items-center gap-3">
-            <span className="grid h-10 w-10 place-items-center rounded-2xl bg-indigo-600 text-white">
-              <MessageCircleHeart size={20} />
+            <span className="grid h-10 w-10 place-items-center rounded-xl bg-accent text-white shadow-sm">
+              <MessageCircleHeart size={19} />
             </span>
             <div className="flex-1 space-y-2">
               <div className="skeleton h-3.5 w-32 rounded-full" />
@@ -927,8 +1213,8 @@ function Shell() {
           </div>
           <div className="mt-6 space-y-2">
             {[0, 1, 2].map((i) => (
-              <div key={i} className="flex items-center gap-3 rounded-2xl border border-zinc-200/70 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900">
-                <div className="skeleton h-10 w-10 rounded-xl" />
+              <div key={i} className="flex items-center gap-3 rounded-xl border border-line/70 bg-panel p-3">
+                <div className="skeleton h-10 w-10 rounded-lg" />
                 <div className="flex-1 space-y-1.5">
                   <div className="skeleton h-3 w-2/5 rounded-full" />
                   <div className="skeleton h-2.5 w-3/5 rounded-full" />
@@ -936,7 +1222,7 @@ function Shell() {
               </div>
             ))}
           </div>
-          <p className="mt-4 text-center text-xs text-zinc-400">Loading Hearth…</p>
+          <p className="mt-4 text-center text-[10px] text-muted">Loading Hearth…</p>
         </div>
       </div>
     );
@@ -944,15 +1230,31 @@ function Shell() {
 
   if (!user) return <AuthPage />;
 
+  if (onSettingsRoute) {
+    return (
+      <div className="h-full">
+        <SettingsModal
+          page
+          onClose={closeSettings}
+          connected={connected}
+          blockedUsers={blockedUsers}
+          onUnblock={(peerId) => handleToggleBlock(peerId, false)}
+        />
+        <ConfirmDialog />
+        <Toaster />
+      </div>
+    );
+  }
+
   const active = channels.find((c) => c.id === activeId) ?? null;
   const messages = activeId ? messagesByChannel[activeId] ?? [] : [];
   const typingUsers = activeId ? typingByChannel[activeId] ?? [] : [];
 
   return (
-    <div className="flex h-full bg-zinc-100 text-zinc-900 antialiased dark:bg-zinc-950 dark:text-zinc-100">
+    <div className="workspace flex h-full bg-app text-ink antialiased">
       {/* conversation list — full screen on mobile when nothing selected */}
       <div
-        className={`h-full w-full shrink-0 border-r border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900 md:w-[360px] ${
+        className={`h-full w-full min-h-0 shrink-0 overflow-hidden border-r border-line/80 bg-shell shadow-[8px_0_30px_-28px_rgb(15_23_42/0.55)] md:w-[292px] lg:w-[320px] xl:w-[344px] ${
           activeId ? "hidden md:block" : "block"
         }`}
       >
@@ -966,26 +1268,29 @@ function Shell() {
           onMarkRead={handleMarkRead}
           onMarkAllRead={handleMarkAllRead}
           onToggleMute={handleToggleMute}
-          blockedUsers={blockedUsers}
-          onUnblock={(peerId) => handleToggleBlock(peerId, false)}
           onToggleArchive={handleToggleArchive}
           onDeleteChannel={handleDeleteChannel}
-          onOpenPalette={() => setPaletteOpen(true)}
-          users={users}
           presence={presence}
           connected={connected}
           typingByChannel={typingByChannel}
+          onOpenSettings={openSettings}
+          onOpenNote={() => setNoteEditorOpen(true)}
+          onOpenProfile={openProfile}
+          peopleRefreshKey={peopleRefreshKey}
         />
       </div>
 
       {/* active chat — full screen on mobile when selected */}
-      <div className={`h-full min-w-0 flex-1 bg-white dark:bg-zinc-900 ${activeId ? "block" : "hidden md:block"}`}>
+      <div className={`chat-bg h-full min-w-0 flex-1 ${activeId ? "block" : "hidden md:block"}`}>
         <ChatView
           channel={active}
+          onOpenSearch={() => setPaletteOpen(true)}
           messages={messages}
           pageInfo={pageInfo[activeId] ?? {}}
           loadingOlder={!!loadingOlder[activeId]}
           onLoadOlder={loadOlder}
+          loadingNewer={!!loadingNewer[activeId]}
+          onLoadNewer={loadNewer}
           jumpId={jumpId}
           onJumpToMessage={jumpToMessage}
           unreadAnchor={unreadAnchor && unreadAnchor.channelId === activeId ? unreadAnchor : null}
@@ -1019,6 +1324,10 @@ function Shell() {
           onToggleArchive={handleToggleArchive}
           onMakeAdmin={handleMakeAdmin}
           onDismissAdmin={handleDismissAdmin}
+          onVotePoll={handleVotePoll}
+          onClosePoll={handleClosePoll}
+          onAcceptRequest={handleAcceptRequest}
+          onDeclineRequest={handleDeclineRequest}
         />
       </div>
       {lightbox && <Lightbox att={lightbox} onClose={() => setLightbox(null)} />}
@@ -1028,9 +1337,15 @@ function Shell() {
           onClose={() => setPaletteOpen(false)}
           channels={channels}
           users={users}
+          active={active}
+          presence={presence}
           onJump={selectChannel}
           onNewDM={handleNewDM}
           onMarkAllRead={handleMarkAllRead}
+          onJumpToMessage={jumpToMessage}
+          onToggleMute={handleToggleMute}
+          onToggleArchive={handleToggleArchive}
+          onOpenSettings={openSettings}
         />
       )}
       {profileUser && (
@@ -1045,8 +1360,14 @@ function Shell() {
             handleNewDM(peerId);
           }}
           onToggleBlock={(block) => handleToggleBlock(profileUser.id, block)}
+          onFollow={handleFollow}
+          onUnfollow={handleUnfollow}
+          onAcceptFollow={handleAcceptFollow}
+          onDeclineFollow={handleDeclineFollow}
         />
       )}
+      {noteEditorOpen && <NoteEditor onClose={() => setNoteEditorOpen(false)} />}
+      <ConfirmDialog />
       <Toaster />
     </div>
   );
@@ -1054,11 +1375,13 @@ function Shell() {
 
 export default function App() {
   return (
-    <div className="h-screen w-screen overflow-hidden supports-[height:100dvh]:h-[100dvh]">
+    <div className="h-screen w-full overflow-hidden supports-[height:100dvh]:h-[100dvh]">
       <SocketProvider>
         <BrowserRouter>
           <Routes>
             <Route path="/c/:channelId" element={<Shell />} />
+            <Route path="/u/:username" element={<Shell />} />
+            <Route path="/settings" element={<Shell />} />
             <Route path="*" element={<Shell />} />
           </Routes>
         </BrowserRouter>

@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { prisma } from "../prisma.js";
 import { authMiddleware } from "../middleware/auth.js";
+import { validate, adminReportsQuery, adminReportParams } from "../validation.js";
 
 const router = Router();
 router.use(authMiddleware);
@@ -13,8 +14,9 @@ async function requireAdmin(req, res, next) {
 }
 
 // GET /api/admin/reports?status=OPEN — every report across all channels
-router.get("/reports", requireAdmin, async (req, res) => {
-  const status = req.query.status === "DISMISSED" ? "DISMISSED" : "OPEN";
+router.get("/reports", requireAdmin, validate({ query: adminReportsQuery }), async (req, res) => {
+  // schema normalizes anything that isn't DISMISSED to OPEN
+  const { status } = req.validatedQuery;
   const reports = await prisma.messageReport.findMany({
     where: { status },
     include: {
@@ -37,9 +39,11 @@ router.get("/reports", requireAdmin, async (req, res) => {
 });
 
 // POST /api/admin/reports/:reportId/dismiss — reviewed, nothing to do
-router.post("/reports/:reportId/dismiss", requireAdmin, async (req, res) => {
+router.post("/reports/:reportId/dismiss", requireAdmin, validate({ params: adminReportParams }), async (req, res) => {
+  const existing = await prisma.messageReport.findUnique({ where: { id: req.params.reportId } });
+  if (!existing) return res.status(404).json({ error: "Report not found." });
   const report = await prisma.messageReport.update({
-    where: { id: req.params.reportId },
+    where: { id: existing.id },
     data: { status: "DISMISSED" },
   });
   res.json({ report });

@@ -29,12 +29,23 @@ conversation queries the server-side index (not just loaded messages), and the s
 finds message bodies across **all** conversations — clicking a hit jumps straight to that
 message.
 
+## Validation
+
+Every REST body/query/params and every Socket.io payload is parsed by the
+shared zod schemas in `server/src/validation.js` before it reaches Prisma.
+Parsing also normalizes: strings are trimmed, emails lower-cased, page limits
+clamped, member ids de-duplicated, booleans parsed strictly (`"false"` is no
+longer truthy), date cursors checked, and unknown keys dropped. Bad REST input
+returns `400 { error, details }`; a rejected socket event acks `{ error }`
+immediately instead of timing out.
+
 ## Config
 
 - `server/.env` — `PORT`, `DATABASE_URL="file:./dev.db"`, `JWT_SECRET`, `CLIENT_URL`
+  (optionally `TOTP_ENCRYPTION_KEY`; it falls back to `JWT_SECRET`)
 - `client` talks to the API via Vite proxy (`/api` → `localhost:5000`), so no CORS setup needed.
 - To use Postgres instead, change `provider` to `postgresql` in `server/prisma/schema.prisma`
-  and set `DATABASE_URL` accordingly, then `npm run db:push`.
+  and set `DATABASE_URL` accordingly, then `npm run prisma:push` in `server/`.
 
 ## Socket events
 

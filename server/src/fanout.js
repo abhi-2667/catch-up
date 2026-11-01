@@ -47,7 +47,9 @@ export async function deliverToChannel(io, channelId, event, payload, { exceptSo
     // about to receive the broadcast, everyone else gets a direct copy.
     const [inRoom, members] = await Promise.all([
       io.in(channelId).allSockets(),
-      prisma.channelMember.findMany({ where: { channelId }, select: { userId: true } }),
+      // declined requests (hiddenAt) are out of the conversation — no room
+      // broadcast reaches them (they left) and no direct copy either
+      prisma.channelMember.findMany({ where: { channelId, hiddenAt: null }, select: { userId: true } }),
     ]);
     if (exceptSocketId) io.to(channelId).except(exceptSocketId).emit(event, payload);
     else io.to(channelId).emit(event, payload);

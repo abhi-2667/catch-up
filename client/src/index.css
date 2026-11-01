@@ -2,12 +2,42 @@
 @tailwind components;
 @tailwind utilities;
 
+/* hearth. design tokens. Keep the workspace quiet and let unread, presence,
+  and message content carry the visual emphasis. */
 :root {
-  color-scheme: light;
+  color-scheme: dark;
+  --app: 5 7 12;
+  --shell: 9 11 18;
+  --panel: 14 17 28;
+  --raised: 21 24 38;
+  --hover: 29 32 49;
+  --line: 42 46 66;
+  --ink: 242 242 255;
+  --muted: 164 164 195;
+  --accent: 99 102 241;
+  --accent-hover: 79 70 229;
+  --accent-text: 165 166 255;
+  --accent-surface: 30 31 70;
+  --ok: 52 211 153;
+  --glow-accent: 99 102 241;
 }
 
 .dark {
   color-scheme: dark;
+    --app: 5 7 12;
+    --shell: 9 11 18;
+    --panel: 14 17 28;
+    --raised: 21 24 38;
+    --hover: 29 32 49;
+    --line: 42 46 66;
+    --ink: 242 242 255;
+    --muted: 164 164 195;
+    --accent: 99 102 241;
+    --accent-hover: 79 70 229;
+    --accent-text: 165 166 255;
+    --accent-surface: 30 31 70;
+  --ok: 52 211 153;
+  --glow-accent: 99 102 241;
 }
 
 html,
@@ -17,59 +47,251 @@ body,
 }
 
 body {
-  font-family: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  background: #f4f4f5;
-  color: #18181b;
+  font-family: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  background: rgb(var(--app));
+  color: rgb(var(--ink));
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
-  font-feature-settings: "cv11", "ss01";
-}
-
-.dark body {
-  background: #09090b;
-  color: #f4f4f5;
+  font-feature-settings: "kern", "liga";
 }
 
 ::selection {
-  background: #e0e7ff;
-  color: #312e81;
+  background: rgb(var(--accent) / 0.28);
+  color: rgb(var(--ink));
 }
 
-/* slim scrollbars */
+@layer components {
+  .icon-btn {
+    @apply grid h-10 w-10 shrink-0 place-items-center rounded-[10px] text-muted transition duration-200 hover:bg-hover hover:text-ink active:scale-[0.96] disabled:pointer-events-none disabled:opacity-40;
+  }
+  .icon-btn-sm {
+    @apply grid h-7 w-7 shrink-0 place-items-center rounded-[8px] text-muted transition duration-200 hover:bg-hover hover:text-ink active:scale-95 disabled:pointer-events-none disabled:opacity-40;
+  }
+  .btn-primary {
+    @apply inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-[13px] font-semibold text-white shadow-sm transition hover:bg-accent-hover hover:shadow-md active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40;
+  }
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl border border-line bg-transparent px-3.5 py-2 text-[13px] font-semibold text-muted transition hover:bg-hover hover:text-ink active:scale-[0.98] disabled:pointer-events-none disabled:opacity-40;
+  }
+  .field {
+    @apply w-full rounded-[10px] border border-line bg-raised/60 px-3 py-2 text-[13px] text-ink outline-none transition duration-200 placeholder:text-muted/70 focus:border-accent/50 focus:bg-raised focus:ring-4 focus:ring-accent/10;
+  }
+  .menu {
+    @apply rounded-[14px] border border-line bg-panel p-1.5 shadow-float;
+  }
+  .menu-item {
+    @apply flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] text-ink/85 transition hover:bg-hover hover:text-ink;
+  }
+  .surface {
+    @apply border border-line bg-panel;
+  }
+}
+
+/* Gradient header — a subtle warm stone gradient for sidebar/chat headers */
+.gradient-header {
+  background: rgb(var(--shell));
+  border-bottom: 1px solid rgb(var(--line) / 0.6);
+}
+.dark .gradient-header {
+  background: rgb(var(--shell));
+}
+
+/* ---- hero (auth landing) ambience --------------------------------------- */
+@keyframes blob-drift-a {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  50% { transform: translate(34px, -24px) scale(1.12); }
+}
+@keyframes blob-drift-b {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  50% { transform: translate(-28px, 20px) scale(1.07); }
+}
+@keyframes hero-float {
+  0%, 100% { transform: translateY(0) rotate(-1.2deg); }
+  50% { transform: translateY(-10px) rotate(1.2deg); }
+}
+@keyframes hero-float-alt {
+  0%, 100% { transform: translateY(0) rotate(1deg); }
+  50% { transform: translateY(-7px) rotate(-1deg); }
+}
+@keyframes presence-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgb(var(--ok) / 0.45); }
+  60% { box-shadow: 0 0 0 5px rgb(var(--ok) / 0); }
+}
+.animated-blob {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(52px);
+  pointer-events: none;
+}
+.animated-blob--a {
+  width: 320px;
+  height: 320px;
+  background: rgb(var(--accent) / 0.16);
+  animation: blob-drift-a 16s ease-in-out infinite;
+}
+.animated-blob--b {
+  width: 260px;
+  height: 260px;
+  background: rgb(var(--accent) / 0.1);
+  animation: blob-drift-b 20s ease-in-out infinite;
+}
+.hero-float { animation: hero-float 7s ease-in-out infinite; }
+.hero-float-alt { animation: hero-float-alt 8.5s ease-in-out infinite; }
+.presence-dot-live { animation: presence-pulse 2.4s ease-in-out infinite; }
+
+/* ---- glassmorphism surfaces ------------------------------------------------ */
+.frosted-card {
+  background: rgb(var(--panel));
+  border: 1px solid rgb(var(--line));
+  box-shadow: 0 20px 50px -28px rgb(15 23 42 / 0.55);
+}
+.dark .frosted-card {
+  background: rgb(var(--panel));
+  border-color: rgb(var(--line));
+}
+.frosted-input {
+  background: rgb(var(--shell) / 0.5);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+.dark .frosted-input { background: rgb(var(--ink) / 0.05); }
+.frosted-pill {
+  background: rgb(var(--shell) / 0.55);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgb(var(--ink) / 0.07);
+}
+
+/* Brand panel gradient — warm charcoal with a soft indigo glow for auth side panel */
+.brand-gradient {
+  background:
+    radial-gradient(ellipse 100% 60% at 0% 0%, rgb(var(--accent) / 0.12), transparent 50%),
+    radial-gradient(ellipse 100% 60% at 100% 100%, rgb(var(--accent) / 0.08), transparent 50%),
+    linear-gradient(160deg, rgb(var(--panel)), rgb(var(--shell)));
+}
+.dark .brand-gradient {
+  background:
+    radial-gradient(ellipse 100% 60% at 0% 0%, rgb(var(--accent) / 0.14), transparent 50%),
+    radial-gradient(ellipse 100% 60% at 100% 100%, rgb(var(--accent) / 0.08), transparent 50%),
+    linear-gradient(165deg, rgb(22 25 22), rgb(12 14 12));
+}
+
+/* Glow effect for accent elements */
+.glow-accent {
+  box-shadow: 0 0 20px -4px rgb(var(--glow-accent) / 0.3), 0 0 0 1px rgb(var(--glow-accent) / 0.08);
+}
+.dark .glow-accent {
+  box-shadow: 0 0 24px -4px rgb(var(--glow-accent) / 0.35), 0 0 0 1px rgb(var(--glow-accent) / 0.1);
+}
+
+/* Active conversation row — subtle gradient */
+.conv-active-gradient {
+  background: rgb(var(--accent-surface) / 0.72);
+}
+
+/* Glass surface — semi-transparent with backdrop blur for floating elements */
+.glass-surface {
+  background: rgb(var(--panel));
+}
+.dark .glass-surface {
+  background: rgb(var(--panel));
+}
+
+/* slim scrollbars — indigo-tinted thumbs */
 .slim-scroll {
   scrollbar-width: thin;
-  scrollbar-color: rgba(0, 0, 0, 0.16) transparent;
+  scrollbar-color: rgba(79, 70, 229, 0.22) transparent;
 }
 .slim-scroll::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 .slim-scroll::-webkit-scrollbar-thumb {
-  background: rgba(0, 0, 0, 0.14);
+  background: rgba(79, 70, 229, 0.2);
   border-radius: 999px;
+  transition: background 0.15s;
 }
 .slim-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(0, 0, 0, 0.22);
+  background: rgba(79, 70, 229, 0.32);
 }
 .dark .slim-scroll::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(129, 140, 248, 0.24);
 }
 .dark .slim-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.26);
+  background: rgba(129, 140, 248, 0.38);
 }
 .slim-scroll::-webkit-scrollbar-track {
   background: transparent;
 }
 
-/* chat backdrop: very subtle dotted texture */
-.chat-bg {
-  background-color: #f8fafc;
-  background-image: radial-gradient(rgba(15, 23, 42, 0.055) 1px, transparent 1px);
-  background-size: 18px 18px;
+/* The notes rail is intentionally swipeable. Keeping its scrollbar out of the
+   layout buys a little more room for conversations while the cropped next
+   note still signals that the row continues. */
+.notes-scroll {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
-.dark .chat-bg {
-  background-color: #0c0c0e;
-  background-image: radial-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px);
+.notes-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* Keep the conversation surface quiet so message content stays the focus.
+   Subtle radial gradient adds depth without distraction. */
+.chat-bg {
+  background-color: rgb(var(--app));
+  background-image:
+    radial-gradient(ellipse 80% 50% at 50% -5%, rgb(var(--accent) / 0.035), transparent),
+    radial-gradient(ellipse 60% 40% at 100% 100%, rgb(var(--accent) / 0.025), transparent);
+}
+
+/* The app is a workspace, not a card floating in a page. Keep the shell
+   flush with the viewport; the sidebar and conversation pane define their own
+   surfaces and edges. */
+.workspace {
+  isolation: isolate;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: rgb(var(--app));
+}
+
+/* Small motion cues make state changes legible without competing with chat. */
+@keyframes workspace-enter {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.workspace > * {
+  animation: workspace-enter 360ms ease-out both;
+}
+
+@media (max-height: 760px) and (min-width: 768px) {
+  .workspace .gradient-header { height: 44px; }
+  .workspace .notes-scroll { padding-top: 0.35rem; padding-bottom: 0.35rem; }
+  .workspace [role="tablist"] { padding-top: 0.25rem; padding-bottom: 0.4rem; }
+}
+
+/* Small-screen browsers recalculate the visible viewport when the keyboard
+   opens; dynamic viewport units keep the composer above the keyboard instead
+   of the bottom of the layout viewport. */
+@supports (height: 100dvh) {
+  .workspace {
+    height: 100dvh;
+  }
+}
+
+.message-bubble--mine {
+  background-color: rgb(var(--accent));
+  background-image: linear-gradient(135deg, rgb(var(--accent)), rgb(var(--accent-hover)));
+  box-shadow: 0 2px 8px -2px rgb(var(--accent) / 0.35);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* markdown bubble typography */
@@ -133,25 +355,81 @@ body {
 
 /* accessible focus */
 .focus-ring:focus-visible {
-  outline: 2px solid #6366f1;
+  outline: 2px solid rgb(var(--accent));
+  outline-offset: 2px;
+}
+:where(button, a, input, textarea, select):focus-visible {
+  outline: 2px solid rgb(var(--accent) / 0.85);
   outline-offset: 2px;
 }
 
-/* skeleton shimmer */
-@keyframes shimmer {
-  0% {
-    background-position: -400px 0;
-  }
+/* Theme-aware initials tiles. The hue is stable per user; the tone is muted
+   enough to sit inside dark surfaces without turning into bright candy.
+   Dark variants use richer, deeper tones. */
+.avatar-tone-0 { background: #f0fdfa; color: #0f766e; }
+.avatar-tone-1 { background: #ecfdf5; color: #047857; }
+.avatar-tone-2 { background: #fef3c7; color: #b45309; }
+.avatar-tone-3 { background: #fce7f3; color: #be185d; }
+.avatar-tone-4 { background: #e0f2fe; color: #0369a1; }
+.avatar-tone-5 { background: #f3e8ff; color: #7e22ce; }
+.avatar-tone-6 { background: #ffedd5; color: #c2410c; }
+.avatar-tone-7 { background: #dcfce7; color: #15803d; }
+.avatar-tone-8 { background: #fee2e2; color: #b91c1c; }
+.avatar-tone-9 { background: #fef9c3; color: #a16207; }
+.dark .avatar-tone-0 { background: #134e4a; color: #5eead4; }
+.dark .avatar-tone-1 { background: #14403a; color: #8ee7c6; }
+.dark .avatar-tone-2 { background: #3e3318; color: #f1ca8a; }
+.dark .avatar-tone-3 { background: #3d2236; color: #f2a8c6; }
+.dark .avatar-tone-4 { background: #183448; color: #9bd7f7; }
+.dark .avatar-tone-5 { background: #34244e; color: #d4b4ff; }
+.dark .avatar-tone-6 { background: #412818; color: #f3b58c; }
+.dark .avatar-tone-7 { background: #1a3a28; color: #9fe0ae; }
+.dark .avatar-tone-8 { background: #402024; color: #f3a5a5; }
+.dark .avatar-tone-9 { background: #3a3218; color: #e6cf7c; }
+
+/* skeleton pulse */
+@keyframes skeleton-pulse {
+  0%,
   100% {
-    background-position: 400px 0;
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 0.9;
   }
 }
 .skeleton {
-  background: linear-gradient(90deg, #ececee 25%, #f6f6f7 50%, #ececee 75%);
-  background-size: 800px 100%;
-  animation: shimmer 1.4s infinite linear;
+  background: linear-gradient(90deg, rgb(var(--raised)), rgb(var(--hover)), rgb(var(--raised)));
+  background-size: 200% 100%;
+  animation: skeleton-pulse 1.6s ease-in-out infinite, skeleton-shimmer 2s linear infinite;
 }
-.dark .skeleton {
-  background: linear-gradient(90deg, #27272a 25%, #3f3f46 50%, #27272a 75%);
-  background-size: 800px 100%;
+@keyframes skeleton-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
 }
+
+/* Dark-mode compatibility layer for older screens (settings, auth, secondary
+   menus) so their zinc/teal surfaces resolve to the same design tokens as
+   the redesigned chat surfaces. Main components use the tokens directly. */
+.dark .bg-zinc-950 { background-color: rgb(var(--app)); }
+.dark .bg-zinc-900 { background-color: rgb(var(--shell)); }
+.dark .bg-zinc-800 { background-color: rgb(var(--panel)); }
+.dark .bg-zinc-700 { background-color: rgb(var(--raised)); }
+.dark .bg-zinc-100 { background-color: rgb(var(--raised)); }
+.dark .bg-zinc-200 { background-color: rgb(var(--hover)); }
+.dark .border-zinc-800,
+.dark .border-zinc-700,
+.dark .border-zinc-600 { border-color: rgb(var(--line)); }
+.dark .border-zinc-200 { border-color: rgb(var(--line)); }
+.dark .text-zinc-50,
+.dark .text-zinc-100,
+.dark .text-zinc-200,
+.dark .text-zinc-300 { color: rgb(var(--ink)); }
+.dark .text-zinc-400,
+.dark .text-zinc-500 { color: rgb(var(--muted)); }
+.dark .bg-indigo-600 { background-color: rgb(var(--accent)); }
+.dark .bg-indigo-500 { background-color: rgb(var(--accent-hover)); }
+.dark .text-indigo-600,
+.dark .text-indigo-500,
+.dark .text-indigo-400 { color: rgb(var(--accent-text)); }
+.dark .border-indigo-500 { border-color: rgb(var(--accent) / 0.45); }
+.dark .bg-emerald-500 { background-color: rgb(var(--ok)); }

@@ -29,6 +29,9 @@ export default function MessageList({
   hasMoreBefore = false,
   loadingOlder = false,
   onLoadOlder,
+  hasMoreAfter = false,
+  loadingNewer = false,
+  onLoadNewer,
   onEdit,
   onDelete,
   onToggleReaction,
@@ -42,12 +45,37 @@ export default function MessageList({
   canPin = false,
   onTogglePin,
   onReport,
+  onVotePoll,
+  onClosePoll,
 }) {
   const bottomRef = useRef(null);
   const scrollRef = useRef(null);
   const [stuck, setStuck] = useState(false); // user scrolled up
+  const [farFromBottom, setFarFromBottom] = useState(false);
   const stuckRef = useRef(false);
   stuckRef.current = stuck;
+  // "N new messages" pill — arrivals while scrolled up don't auto-scroll,
+  // so they're counted here and shown on the bottom button
+  const [newCount, setNewCount] = useState(0);
+  const prevAppendIdRef = useRef(null); // last message id, for append detection
+  const jumpAtRef = useRef(0); // ignore merges that follow a jump/search scroll
+  useEffect(() => {
+    if (highlightId) jumpAtRef.current = Date.now();
+  }, [highlightId]);
+  useEffect(() => {
+    const last = messages[messages.length - 1];
+    const prevId = prevAppendIdRef.current;
+    prevAppendIdRef.current = last?.id ?? null;
+    if (!prevId || !last || last.id === prevId) return; // nothing appended
+    const idx = messages.findIndex((m) => m.id === prevId);
+    if (idx === -1) return; // list replaced (jump / first load), not an append
+    if (loadingNewer) return; // the user asked for these (forward paging)
+    if (Date.now() - jumpAtRef.current < 600) return; // window merged around a jump
+    // own sends pull the view down (and pending/failed rows are ours) — only
+    // other people's arrivals deserve the pill
+    const added = messages.slice(idx + 1).filter((m) => m.senderId !== meId).length;
+    if (added > 0 && stuckRef.current) setNewCount((c) => c + added);
+  }, [messages, loadingNewer, meId]);
   const matchSet = new Set(matchIds);
   const prevFirstIdRef = useRef(null); // detect prepends (older-history pages)
   const prevHeightRef = useRef(0);
@@ -58,16 +86,17 @@ export default function MessageList({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [unreadAnchor?.messageId]);
 
-  function nearBottom() {
-    const el = scrollRef.current;
-    if (!el) return true;
-    return el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-  }
-
   function onScroll() {
-    setStuck(!nearBottom());
+    const el = scrollRef.current;
+    const distance = el ? el.scrollHeight - el.scrollTop - el.clientHeight : 0;
+    const atBottom = distance < 120;
+    setStuck(!atBottom);
+    if (atBottom) setNewCount(0); // seen them — the pill retires
+    // the "latest" pill is for getting back from far away or to unseen mail —
+    // near-bottom reading keeps the last messages unobstructed
+    setFarFromBottom(distance > 480);
     // reached the top of the loaded history → pull the next page
-    if (scrollRef.current && scrollRef.current.scrollTop < 60 && hasMoreBefore && !loadingOlder) onLoadOlder?.();
+    if (el && el.scrollTop < 60 && hasMoreBefore && !loadingOlder) onLoadOlder?.();
   }
 
   function jumpToBottom(smooth = true) {
@@ -94,6 +123,8 @@ export default function MessageList({
   useEffect(() => {
     prevFirstIdRef.current = null;
     prevHeightRef.current = 0;
+    prevAppendIdRef.current = null;
+    setNewCount(0);
     scrollToStart(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [channelId]);
@@ -155,11 +186,11 @@ export default function MessageList({
   if (!messages.length) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-        <span className="grid h-14 w-14 place-items-center rounded-2xl bg-white text-zinc-300 shadow-bubble ring-1 ring-zinc-200 dark:bg-zinc-900 dark:text-zinc-600 dark:ring-zinc-800">
-          <Hash size={26} />
+        <span className="grid h-10 w-10 place-items-center rounded-[12px] bg-panel text-accent-text/70 ring-1 ring-line/70">
+          <Hash size={18} />
         </span>
-        <p className="text-[15px] font-semibold text-zinc-800 dark:text-zinc-100">No messages yet</p>
-        <p className="max-w-xs text-sm leading-relaxed text-zinc-500 dark:text-zinc-400">
+        <p className="mt-1 text-[12.5px] font-semibold text-ink">No messages yet</p>
+        <p className="max-w-[260px] text-[11px] leading-relaxed text-muted">
           Say hello — it appears instantly for everyone here. Markdown and emoji work too.
         </p>
       </div>
@@ -172,122 +203,171 @@ export default function MessageList({
 
   return (
     <div className="relative min-h-0 flex-1">
-      <div ref={scrollRef} onScroll={onScroll} className="slim-scroll h-full space-y-1 overflow-y-auto px-3 py-4 sm:px-5">
-        {hasMoreBefore && (
-          <div className="flex justify-center pb-2 pt-1">
-            {loadingOlder ? (
-              <span className="flex items-center gap-2 rounded-full bg-white px-3 py-1 text-[11px] font-medium text-zinc-500 shadow-bubble ring-1 ring-zinc-200 dark:bg-zinc-900 dark:text-zinc-400 dark:ring-zinc-700">
-                <span className="h-3 w-3 animate-spin rounded-full border-2 border-zinc-300 border-t-indigo-600" />
-                Loading earlier messages…
-              </span>
-            ) : (
-              <button
-                onClick={() => onLoadOlder?.()}
-                className="rounded-full bg-white px-3 py-1 text-[11px] font-medium text-zinc-500 shadow-bubble ring-1 ring-zinc-200 transition hover:text-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:ring-zinc-700 dark:hover:text-zinc-200"
-              >
-                Load earlier messages
-              </button>
-            )}
-          </div>
-        )}
-        {bannerOn && unreadAnchor && (
-          <button
-            onClick={jumpToUnread}
-            className="mb-1.5 flex w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-50 py-1.5 text-[11px] font-bold uppercase tracking-wider text-indigo-600 shadow-sm transition hover:bg-indigo-100 dark:bg-indigo-500/15 dark:text-indigo-300 dark:hover:bg-indigo-500/25"
-          >
-            <ArrowUp size={13} /> {unreadAnchor.count} unread message{unreadAnchor.count === 1 ? "" : "s"}
-          </button>
-        )}
-        {messages.map((m) => {
-          const day = new Date(m.createdAt).toDateString();
-          const showDivider = day !== lastDate;
-          const gap = new Date(m.createdAt).getTime() - lastTime;
-          const grouped = !showDivider && m.senderId === lastSender && gap < GROUP_WINDOW_MS && !m.isDeleted;
-          lastDate = day;
-          lastSender = m.senderId;
-          lastTime = new Date(m.createdAt).getTime();
-          const isMatch = matchSet.has(m.id);
-          const isActiveMatch = activeMatchId === m.id;
-          return (
-            <div
-              key={m.id}
-              id={`msg-${m.id}`}
-              className={`${grouped ? "mt-0.5" : "mt-3 first:mt-0"} scroll-mt-16 rounded-2xl transition ${
-                isActiveMatch
-                  ? "ring-2 ring-indigo-500 ring-offset-2 ring-offset-transparent"
-                  : isMatch
-                    ? "ring-1 ring-amber-400/70"
-                    : ""
-              }`}
+      <div
+        ref={scrollRef}
+        onScroll={onScroll}
+        data-chat-scroll
+        className="slim-scroll h-full overflow-y-auto px-3 py-3 sm:px-5"
+      >
+        {/* NO space-y here — every child manages its own spacing so grouped
+            messages sit tighter than new threads and day dividers */}
+        <div className="mx-auto w-full max-w-[800px]">
+          {hasMoreBefore && (
+            <div className="flex justify-center pb-2 pt-1">
+              {loadingOlder ? (
+                <span className="flex items-center gap-2 rounded-full bg-panel/80 px-3 py-1 text-[10px] font-medium text-muted ring-1 ring-line/80">
+                  <span className="h-3 w-3 animate-spin rounded-full border-2 border-line border-t-accent" />
+                  Loading earlier messages…
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onLoadOlder?.()}
+                  className="rounded-full border border-line/70 bg-panel/70 px-3 py-1 text-[10px] font-medium text-muted transition hover:bg-hover hover:text-ink"
+                >
+                  Load earlier messages
+                </button>
+              )}
+            </div>
+          )}
+          {bannerOn && unreadAnchor && (
+            <button
+              type="button"
+              onClick={jumpToUnread}
+              className="mb-1.5 flex w-full items-center justify-center gap-1.5 rounded-[11px] border border-accent/20 bg-accent-surface py-1.5 text-[10px] font-bold uppercase tracking-[0.1em] text-accent-text transition hover:border-accent/40"
             >
-              {m.id === unreadAnchor?.messageId && (
-                <div className="mb-2.5 flex items-center gap-2.5">
-                  <span className="h-px flex-1 bg-indigo-300/80 dark:bg-indigo-500/40" />
-                  <span className="text-[10px] font-bold uppercase tracking-[0.12em] text-indigo-500 dark:text-indigo-300">
-                    New messages
-                  </span>
-                  <span className="h-px flex-1 bg-indigo-300/80 dark:bg-indigo-500/40" />
-                </div>
-              )}
-              {showDivider && (
-                <div className="mb-3 flex items-center justify-center pt-1">
-                  <span className="rounded-full bg-white px-3 py-1 text-[11px] font-medium text-zinc-500 shadow-bubble ring-1 ring-zinc-200 dark:bg-zinc-900 dark:text-zinc-400 dark:ring-zinc-700">
-                    {dateLabel(m.createdAt)}
-                  </span>
-                </div>
-              )}
-              <MessageBubble
-                msg={m}
-                mine={m.senderId === meId}
-                meId={meId}
-                meUsername={meUsername}
-                grouped={grouped}
-                showSender={isGroup}
-                onEdit={onEdit}
-                onDelete={onDelete}
-                onToggleReaction={onToggleReaction}
-                onRetry={onRetry}
-                onDiscard={onDiscard}
-                onOpenImage={onOpenImage}
-                onOpenProfile={onOpenProfile}
-                onQuote={onQuote}
-                onJumpToMessage={onJumpToMessage}
-                canModerate={canModerate}
-                canPin={canPin}
-                onTogglePin={onTogglePin}
-                onReport={onReport}
-              />
+              <ArrowUp size={12} /> {unreadAnchor.count} unread message{unreadAnchor.count === 1 ? "" : "s"}
+            </button>
+          )}
+          {messages.map((m) => {
+            const day = new Date(m.createdAt).toDateString();
+            const showDivider = day !== lastDate;
+            const gap = new Date(m.createdAt).getTime() - lastTime;
+            const grouped = !showDivider && m.senderId === lastSender && gap < GROUP_WINDOW_MS && !m.isDeleted;
+            lastDate = day;
+            lastSender = m.senderId;
+            lastTime = new Date(m.createdAt).getTime();
+            const isMatch = matchSet.has(m.id);
+            const isActiveMatch = activeMatchId === m.id;
+            return (
+              <div
+                key={m.id}
+                id={`msg-${m.id}`}
+                className={`${grouped ? "mt-0.5" : "mt-2"} first:mt-0 scroll-mt-12 rounded-2xl transition ${
+                  isActiveMatch
+                    ? "ring-2 ring-accent ring-offset-2 ring-offset-app"
+                    : isMatch
+                      ? "ring-1 ring-accent/40"
+                      : ""
+                }`}
+              >
+                {m.id === unreadAnchor?.messageId && (
+                  <div className="mb-2 flex items-center gap-2.5">
+                    <span className="h-px flex-1 bg-accent/25" />
+                    <span className="text-[9px] font-bold uppercase tracking-[0.12em] text-accent-text">New messages</span>
+                    <span className="h-px flex-1 bg-accent/25" />
+                  </div>
+                )}
+                {showDivider && (
+                  <div className="mb-2 mt-0.5 flex items-center gap-3">
+                    <span className="h-px flex-1 bg-line/40" />
+                    <span className="rounded-full border border-line/50 bg-panel/40 px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-muted/90">
+                      {dateLabel(m.createdAt)}
+                    </span>
+                    <span className="h-px flex-1 bg-line/40" />
+                  </div>
+                )}
+                <MessageBubble
+                  msg={m}
+                  mine={m.senderId === meId}
+                  meId={meId}
+                  meUsername={meUsername}
+                  grouped={grouped}
+                  showSender={isGroup}
+                  onEdit={onEdit}
+                  onDelete={onDelete}
+                  onToggleReaction={onToggleReaction}
+                  onRetry={onRetry}
+                  onDiscard={onDiscard}
+                  onOpenImage={onOpenImage}
+                  onOpenProfile={onOpenProfile}
+                  onQuote={onQuote}
+                  onJumpToMessage={onJumpToMessage}
+                  canModerate={canModerate}
+                  canPin={canPin}
+                  onTogglePin={onTogglePin}
+                  onReport={onReport}
+                  onVotePoll={onVotePoll}
+                  onClosePoll={onClosePoll}
+                />
+              </div>
+            );
+          })}
+          {typingUsers.length > 0 && (
+            <div className="mt-2 flex justify-start animate-fade-in">
+              <div className="flex items-center gap-2 rounded-2xl rounded-bl-md border border-line/60 bg-panel px-3 py-2 shadow-bubble dark:shadow-none">
+                <span className="flex gap-1">
+                  {[0, 1, 2].map((i) => (
+                    <span
+                      key={i}
+                      className="h-1.5 w-1.5 animate-bounce rounded-full bg-muted/70"
+                      style={{ animationDelay: `${i * 130}ms` }}
+                    />
+                  ))}
+                </span>
+                <span className="text-[10.5px] text-muted">
+                  {typingUsers.length <= 2 ? typingUsers.join(" and ") : `${typingUsers.length} people`} typing…
+                </span>
+              </div>
             </div>
-          );
-        })}
-        {typingUsers.length > 0 && (
-          <div className="flex justify-start pt-1 animate-fade-in">
-            <div className="flex items-center gap-2 rounded-2xl rounded-bl-md border border-zinc-200 bg-white px-3.5 py-2.5 shadow-bubble dark:border-zinc-700 dark:bg-zinc-900">
-              <span className="flex gap-1">
-                {[0, 1, 2].map((i) => (
-                  <span
-                    key={i}
-                    className="h-1.5 w-1.5 animate-bounce rounded-full bg-zinc-400"
-                    style={{ animationDelay: `${i * 130}ms` }}
-                  />
-                ))}
-              </span>
-              <span className="text-xs text-zinc-500 dark:text-zinc-400">
-                {typingUsers.length <= 2 ? typingUsers.join(" and ") : `${typingUsers.length} people`} typing…
-              </span>
+          )}
+          {hasMoreAfter && (
+            <div className="flex justify-center pb-1 pt-1">
+              {loadingNewer ? (
+                <span className="flex items-center gap-2 rounded-full bg-panel/80 px-3 py-1 text-[10px] font-medium text-muted ring-1 ring-line/80">
+                  <span className="h-3 w-3 animate-spin rounded-full border-2 border-line border-t-accent" />
+                  Loading newer messages…
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onLoadNewer?.()}
+                  className="rounded-full border border-line/70 bg-panel/70 px-3 py-1 text-[10px] font-medium text-muted transition hover:bg-hover hover:text-ink"
+                >
+                  Load newer messages
+                </button>
+              )}
             </div>
-          </div>
-        )}
-        <div ref={bottomRef} className="h-1" />
+          )}
+          <div ref={bottomRef} className="h-1" />
+        </div>
       </div>
 
-      {stuck && (
+      {stuck && (newCount > 0 || farFromBottom) && (
         <button
-          onClick={() => jumpToBottom(true)}
-          aria-label="Scroll to latest messages"
-          className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-zinc-900 py-2 pl-4 pr-3 text-[13px] font-medium text-white shadow-pop transition hover:bg-zinc-700 animate-pop-in dark:bg-white dark:text-zinc-900"
+          type="button"
+          onClick={() => {
+            setNewCount(0);
+            jumpToBottom(true);
+          }}
+          aria-label={
+            newCount > 0 ? `Scroll to ${newCount} new message${newCount === 1 ? "" : "s"}` : "Scroll to latest messages"
+          }
+          className={`absolute bottom-3 left-1/2 flex -translate-x-1/2 animate-pop-in items-center gap-1.5 rounded-full py-2 pl-3.5 pr-3 text-[11px] font-medium shadow-float transition ${
+            newCount > 0
+              ? "bg-accent text-white hover:bg-accent-hover"
+              : "bg-panel text-ink ring-1 ring-line hover:bg-hover"
+          }`}
         >
-          Latest <ArrowDown size={16} />
+          {newCount > 0 ? (
+            <>
+              {newCount} new message{newCount === 1 ? "" : "s"} <ArrowDown size={13} />
+            </>
+          ) : (
+            <>
+              Latest <ArrowDown size={13} />
+            </>
+          )}
         </button>
       )}
     </div>
@@ -301,8 +381,8 @@ export function ReadFooter({ messages, meId }) {
   if (!allRead) return null;
   const last = mine[mine.length - 1];
   return (
-    <p className="flex items-center justify-end gap-1 px-5 pb-1.5 text-xs text-zinc-500 dark:text-zinc-400">
-      <CheckCheck size={15} className="text-sky-500" /> Seen <TimeAgo iso={last.readAt ?? last.createdAt} />
+    <p className="flex items-center justify-end gap-1 px-5 pb-1.5 text-[10px] text-muted">
+      <CheckCheck size={13} className="text-accent-text/80" /> Seen <TimeAgo iso={last.readAt ?? last.createdAt} />
     </p>
   );
 }

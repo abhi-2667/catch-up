@@ -1,40 +1,44 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { api, setTokenGetter } from "../api.js";
+import { api } from "../api.js";
+import { disableNotifications } from "../lib/push.js";
 
 const AuthContext = createContext(null);
-const TOKEN_KEY = "hearth.token";
 
 export function AuthProvider({ children }) {
-  const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) || "");
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
+  // The session token is an httpOnly cookie, so boot means "ask the server
+  // who I am" rather than reading a token from localStorage.
   useEffect(() => {
-    setTokenGetter(() => token);
-  }, [token]);
-
-  useEffect(() => {
-    if (!token) {
-      setUser(null);
-      setLoading(false);
-      return;
-    }
-    localStorage.setItem(TOKEN_KEY, token);
-    setLoading(true);
+    let alive = true;
     api
       .me()
       .then(({ user }) => {
+        if (!alive) return;
         setUser(user);
         setError("");
       })
       .catch(() => {
-        setToken("");
-        localStorage.removeItem(TOKEN_KEY);
+        if (!alive) return;
         setUser(null);
       })
-      .finally(() => setLoading(false));
-  }, [token]);
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // Any API call can discover that the session was revoked (logout on another
+  // device, password change, expiry). Drop straight back to the auth screen.
+  useEffect(() => {
+    const onUnauthorized = () => setUser(null);
+    window.addEventListener("hearth:unauthorized", onUnauthorized);
+    return () => window.removeEventListener("hearth:unauthorized", onUnauthorized);
+  }, []);
 
   const signup = useCallback(async (payload) => {
     setError("");
@@ -42,9 +46,9 @@ export function AuthProvider({ children }) {
       setError(e.message);
       throw e;
     });
-    setToken(data.token);
-    localStorage.setItem(TOKEN_KEY, data.token);
     setUser(data.user);
+    setLoading(false);
+    return data;
   }, []);
 
   const login = useCallback(async (payload) => {
@@ -53,30 +57,35 @@ export function AuthProvider({ children }) {
       setError(e.message);
       throw e;
     });
-    setToken(data.token);
-    localStorage.setItem(TOKEN_KEY, data.token);
+    // 2FA in play: password was right but we still need the one-time code.
+    // Hand the challenge back to the page; nothing to store yet.
+    if (data.requires2FA) return data;
     setUser(data.user);
+    setLoading(false);
+    return data;
   }, []);
 
   const logout = useCallback(() => {
-    setToken("");
+    // Best-effort: stop push delivery locally before the session goes away.
+    disableNotifications().catch(() => {});
+    api.logout().catch(() => {});
     setUser(null);
-    localStorage.removeItem(TOKEN_KEY);
+    setError("");
   }, []);
 
   const refreshUser = useCallback(async () => {
-    if (!token) return;
+    if (!user) return;
     try {
-      const { user } = await api.me();
-      setUser(user);
+      const { user: fresh } = await api.me();
+      setUser(fresh);
     } catch {
       /* keep stale user on failure */
     }
-  }, [token]);
+  }, [user]);
 
   const value = useMemo(
-    () => ({ token, user, loading, error, setError, signup, login, logout, refreshUser }),
-    [token, user, loading, error, signup, login, logout, refreshUser]
+    () => ({ user, loading, error, setError, signup, login, logout, refreshUser }),
+    [user, loading, error, signup, login, logout, refreshUser]
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

@@ -1,18 +1,36 @@
 import { prisma } from "./prisma.js";
 
+// SQLite has a hard limit on bound parameters per statement. Large channels
+// (backfilled history + many new members) can exceed it with one createMany,
+// so insert in bounded batches.
+const RECEIPT_CHUNK = 4_000;
+async function createReceipts(rows) {
+  for (let i = 0; i < rows.length; i += RECEIPT_CHUNK) {
+    await prisma.messageReceipt.createMany({ data: rows.slice(i, i + RECEIPT_CHUNK) });
+  }
+}
+
 // Flip every not-yet-fully-read message in the channel whose receipts now
 // cover all other members. Returns the flipped ids (for live broadcast).
-export async function refreshFullyRead(channelId) {
+// `candidateIds` scopes the scan to messages that just gained receipts —
+// only those can have changed state — falling back to the full unread set
+// (e.g. when membership itself changed and coverage may have shifted).
+export async function refreshFullyRead(channelId, candidateIds = null) {
   const memberCount = await prisma.channelMember.count({ where: { channelId } });
   const need = Math.max(0, memberCount - 1);
+  const scoped = Array.isArray(candidateIds) && candidateIds.length > 0;
   const pending = await prisma.message.findMany({
-    where: { channelId, isRead: false },
+    where: {
+      channelId,
+      isRead: false,
+      ...(scoped ? { id: { in: candidateIds } } : {}),
+    },
     include: { _count: { select: { receipts: true } } },
   });
   const fully = pending.filter((m) => m._count.receipts >= need).map((m) => m.id);
-  if (fully.length > 0) {
+  for (let i = 0; i < fully.length; i += RECEIPT_CHUNK) {
     await prisma.message.updateMany({
-      where: { id: { in: fully } },
+      where: { id: { in: fully.slice(i, i + RECEIPT_CHUNK) } },
       data: { isRead: true, readAt: new Date() },
     });
   }
@@ -26,17 +44,17 @@ export async function markChannelRead(channelId, userId) {
     where: { channelId, senderId: { not: userId }, receipts: { none: { userId } } },
     select: { id: true },
   });
-  if (unread.length > 0) {
-    try {
-      await prisma.messageReceipt.createMany({
-        data: unread.map((m) => ({ messageId: m.id, userId })),
-      });
-    } catch {
-      // parallel tabs may race on the same receipts — recount below anyway
-    }
-  }
   if (unread.length === 0) return [];
-  return refreshFullyRead(channelId);
+  try {
+    await createReceipts(unread.map((m) => ({ messageId: m.id, userId })));
+  } catch {
+    // parallel tabs may race on the same receipts — recount below anyway
+  }
+  // only the messages that just gained THIS user's receipt can have flipped
+  return refreshFullyRead(
+    channelId,
+    unread.map((m) => m.id)
+  );
 }
 
 // Give (new) members receipts for existing history — they weren't here,
@@ -59,7 +77,7 @@ export async function grantHistoryReceipts(channelId, userIds) {
       if (!haveSet.has(`${m}:${userId}`)) rows.push({ messageId: m, userId });
     }
   }
-  if (rows.length > 0) await prisma.messageReceipt.createMany({ data: rows });
+  if (rows.length > 0) await createReceipts(rows);
   return rows.length;
 }
 

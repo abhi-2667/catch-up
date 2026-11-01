@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { prisma } from "../prisma.js";
 import { authMiddleware } from "../middleware/auth.js";
+import { validate, userParams } from "../validation.js";
 
 const router = Router();
 router.use(authMiddleware);
@@ -22,7 +23,7 @@ router.get("/blocks", async (req, res) => {
 });
 
 // PUT /api/users/:userId/block — idempotent block
-router.put("/:userId/block", async (req, res) => {
+router.put("/:userId/block", validate({ params: userParams }), async (req, res) => {
   const meId = req.user.id;
   const { userId } = req.params;
   if (userId === meId) return res.status(400).json({ error: "You can't block yourself." });
@@ -37,7 +38,7 @@ router.put("/:userId/block", async (req, res) => {
 });
 
 // DELETE /api/users/:userId/block — unblock
-router.delete("/:userId/block", async (req, res) => {
+router.delete("/:userId/block", validate({ params: userParams }), async (req, res) => {
   await prisma.userBlock.deleteMany({ where: { blockerId: req.user.id, blockedId: req.params.userId } });
   res.json({ ok: true });
 });
