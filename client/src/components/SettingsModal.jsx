@@ -727,27 +727,27 @@ function ProfileTab({ user, refreshUser, connected, blockedUsers = [], onUnblock
   }
 
   const rowBtn =
-    "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[10.5px] font-medium text-ink/85 transition hover:bg-hover hover:text-ink";
+    "flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-[12px] font-semibold text-ink transition hover:bg-hover hover:text-ink";
 
   return (
     <div className="space-y-4">
       {/* identity header */}
-      <div className="flex items-center gap-4 rounded-xl border border-line/70 bg-raised/30 p-3.5">
-        <Avatar user={user} size={64} />
+      <div className="flex items-center gap-4 rounded-2xl border border-line/80 bg-raised/50 p-4 shadow-sm">
+        <Avatar user={user} size={64} ringClass="ring-2 ring-blue-500/30" />
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[15px] font-semibold tracking-tight text-ink">
+          <p className="truncate text-[16px] font-bold tracking-tight text-ink">
             {user?.username}
           </p>
-          <p className="truncate text-[10.5px] text-muted">{user?.email}</p>
+          <p className="truncate text-[11.5px] text-muted">{user?.email}</p>
           <span
-            className={`mt-1 inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[9.5px] font-medium ${
+            className={`mt-1.5 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
               connected
-                ? "bg-emerald-50 text-emerald-700 dark:bg-ok/15 dark:text-emerald-300"
-                : "bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
+                ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/25"
+                : "bg-amber-500/15 text-amber-300 border border-amber-500/25"
             }`}
           >
-            <span className={`h-1.5 w-1.5 rounded-full ${connected ? "bg-ok" : "bg-amber-400"}`} />
-            {connected ? "Connected" : "Reconnecting…"}
+            <span className={`h-1.5 w-1.5 rounded-full ${connected ? "bg-emerald-400" : "bg-amber-400"}`} />
+            {connected ? "Connected Live" : "Reconnecting…"}
           </span>
         </div>
       </div>
@@ -764,76 +764,78 @@ function ProfileTab({ user, refreshUser, connected, blockedUsers = [], onUnblock
         <button
           onClick={() => avatarFileRef.current?.click()}
           disabled={avatarBusy}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-2 text-[11.5px] font-medium text-white transition hover:bg-accent-hover active:scale-[0.98] disabled:opacity-50"
+          className="btn-primary px-4 py-2 text-[12px] font-bold"
         >
-          <Camera size={15} /> {avatarBusy ? "Uploading…" : user?.avatarUrl ? "Change photo" : "Add photo"}
+          <Camera size={15} /> {avatarBusy ? "Uploading…" : user?.avatarUrl ? "Change avatar" : "Upload avatar"}
         </button>
         {user?.avatarUrl && (
           <button
             onClick={onRemoveAvatar}
             disabled={avatarBusy}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-[11.5px] font-medium text-red-700 transition hover:bg-red-100 disabled:opacity-50 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300 dark:hover:bg-red-500/20"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/30 bg-red-950/20 px-4 py-2 text-[12px] font-bold text-red-400 transition hover:bg-red-900/30 disabled:opacity-50"
           >
-            <Trash2 size={15} /> Remove photo
+            <Trash2 size={15} /> Remove avatar
           </button>
         )}
       </div>
-      {avatarError && <p className="text-[10.5px] text-red-600 dark:text-red-400">{avatarError}</p>}
+      {avatarError && <p className="text-[11px] text-red-400 font-medium">{avatarError}</p>}
 
-      {/* quick prefs: sound + appearance (the rest live in their own tabs) */}
-      <div className="space-y-1 rounded-xl border border-line/70 bg-panel p-1.5">
+      {/* quick prefs: sound + appearance */}
+      <div className="space-y-1 rounded-2xl border border-line/80 bg-shell/80 p-1.5 shadow-sm">
         <button onClick={flipMute} className={rowBtn}>
-          {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
-          <span className="flex-1 text-left">Message sounds</span>
-          <span className="text-[9.5px] text-muted">{muted ? "Off" : "On"}</span>
+          {muted ? <VolumeX size={17} className="text-muted" /> : <Volume2 size={17} className="text-blue-400" />}
+          <span className="flex-1 text-left">Message Sound Effects</span>
+          <span className="text-[10px] font-bold text-muted">{muted ? "Off" : "On"}</span>
         </button>
-        <button onClick={flipTheme} title="Switch between dark and light" className={rowBtn}>
-          {dark ? <Moon size={16} /> : <Sun size={16} />}
-          <span className="flex-1 text-left">Appearance</span>
-          <span className="text-[9.5px] text-muted">{dark ? "Dark" : "Light"}</span>
+        <button onClick={flipTheme} title="Switch appearance" className={rowBtn}>
+          {dark ? <Moon size={17} className="text-blue-400" /> : <Sun size={17} className="text-amber-400" />}
+          <span className="flex-1 text-left">App Theme</span>
+          <span className="text-[10px] font-bold text-muted">{dark ? "Deep Obsidian" : "Light"}</span>
         </button>
       </div>
 
       {/* profile link */}
-      <div className="rounded-xl border border-line/70 bg-panel p-3">
+      <div className="rounded-2xl border border-line/80 bg-shell/80 p-3.5 shadow-sm">
         <div className="flex items-center gap-3">
-          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-raised text-muted  dark:text-muted">
-            <Link2 size={16} />
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue-600/15 text-blue-400 border border-blue-500/20">
+            <Link2 size={18} />
           </span>
-          <span className="min-w-0 flex-1">
-            <span className="block text-[11.5px] font-semibold text-ink">Your profile link</span>
-            <span className="block truncate text-[10.5px] text-muted">/u/{user.username}</span>
-          </span>
+          <div className="min-w-0 flex-1">
+            <span className="block text-[12px] font-bold text-ink">Public Profile Handle</span>
+            <span className="block truncate text-[11px] text-muted">/u/{user.username}</span>
+          </div>
           <button
             onClick={copyLink}
-            className="shrink-0 rounded-xl border border-line px-3 py-1.5 text-[10.5px] font-semibold text-ink/80 transition hover:bg-raised/40 active:scale-95  dark:text-muted dark:hover:bg-hover"
+            className="btn-ghost px-3.5 py-1.5 text-[11px] font-bold text-ink"
           >
-            Copy
+            Copy Link
           </button>
         </div>
       </div>
 
       {/* blocked users */}
       {blockedUsers.length > 0 && (
-        <div className="rounded-xl border border-line/70 bg-panel p-3">
-          <p className="flex items-center gap-2 text-[11.5px] font-medium text-ink/85">
-            <Ban size={16} />
-            <span className="flex-1">Blocked users</span>
-            <span className="text-[9.5px] text-muted">{blockedUsers.length}</span>
+        <div className="rounded-2xl border border-line/80 bg-shell/80 p-4 shadow-sm">
+          <p className="flex items-center gap-2 text-[12px] font-bold text-ink">
+            <Ban size={16} className="text-red-400" />
+            <span className="flex-1">Blocked Users</span>
+            <span className="rounded-full bg-red-500/20 px-2 py-0.5 text-[10px] font-bold text-red-300">
+              {blockedUsers.length}
+            </span>
           </p>
-          <ul className="mt-2 space-y-1.5">
+          <ul className="mt-3 space-y-1.5">
             {blockedUsers.map((u) => (
               <li
                 key={u.id}
-                className="flex items-center gap-2 rounded-xl bg-raised/40 px-2.5 py-1.5 dark:bg-panel/50"
+                className="flex items-center gap-2.5 rounded-xl bg-raised/50 px-3 py-2"
               >
-                <Avatar user={u} size={26} online={u.status === "ONLINE" ? true : u.status === "OFFLINE" ? false : undefined} />
-                <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink/85">
+                <Avatar user={u} size={28} online={u.status === "ONLINE" ? true : u.status === "OFFLINE" ? false : undefined} />
+                <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-white">
                   {u.username ?? "Unknown"}
                 </span>
                 <button
                   onClick={() => onUnblock?.(u.id)}
-                  className="shrink-0 rounded-lg bg-panel px-2 py-1 text-[9.5px] font-semibold text-accent-text ring-1 ring-line transition hover:bg-accent/10  dark:text-accent-text dark:ring-line"
+                  className="shrink-0 rounded-lg bg-panel px-2.5 py-1 text-[10.5px] font-bold text-blue-400 border border-line transition hover:border-blue-500/40 hover:bg-hover"
                 >
                   Unblock
                 </button>
@@ -846,9 +848,9 @@ function ProfileTab({ user, refreshUser, connected, blockedUsers = [], onUnblock
       {/* log out */}
       <button
         onClick={logout}
-        className="flex w-full items-center justify-center gap-2 rounded-xl border border-line bg-panel py-2.5 text-[11.5px] font-semibold text-ink/80 transition hover:bg-raised/40 active:scale-[0.98]  dark:bg-raised/30 dark:text-muted dark:hover:bg-hover"
+        className="flex w-full items-center justify-center gap-2 rounded-2xl border border-red-500/25 bg-red-950/20 py-2.5 text-[12px] font-bold text-red-400 transition hover:bg-red-900/30 active:scale-[0.98]"
       >
-        <LogOut size={15} /> Log out
+        <LogOut size={16} /> Sign out of Hearth
       </button>
     </div>
   );
@@ -883,7 +885,7 @@ export default function SettingsModal({
   const tabs = useMemo(() => TABS, []);
 
   const tabBar = (
-    <div className="flex flex-wrap gap-1 border-b border-line/70 px-3 py-2" role="tablist">
+    <div className="flex flex-wrap gap-1 border-b border-line/70 px-4 py-2.5 bg-shell/50" role="tablist">
       {tabs.map((t) => {
         const Icon = t.icon;
         const on = tab === t.key;
@@ -893,13 +895,13 @@ export default function SettingsModal({
             role="tab"
             aria-selected={on}
             onClick={() => setTab(t.key)}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11.5px] font-medium transition ${
+            className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-[12px] font-bold transition-all duration-150 ${
               on
-                ? "bg-accent/15 text-accent-text shadow-[inset_0_0_0_1px_rgb(var(--accent)/0.18)]"
-                : "text-muted hover:bg-hover hover:text-ink"
+                ? "bg-gradient-to-r from-blue-600 to-blue-700 text-white shadow-md shadow-blue-600/30"
+                : "text-muted hover:bg-hover hover:text-white"
             }`}
           >
-            <Icon size={14} />
+            <Icon size={15} />
             {t.label}
           </button>
         );
@@ -927,24 +929,24 @@ export default function SettingsModal({
   if (page) {
     return (
       <div className="slim-scroll h-full overflow-y-auto bg-app">
-        <div className="mx-auto w-full max-w-3xl px-4 py-6 sm:px-8">
-          <div className="mb-4 flex items-center gap-3">
+        <div className="mx-auto w-full max-w-3xl px-4 py-8 sm:px-8">
+          <div className="mb-5 flex items-center gap-3">
             <button
               onClick={onClose}
               aria-label="Back to chats"
-              className="icon-btn border border-line bg-panel"
+              className="icon-btn border border-line/80 bg-panel text-white hover:border-blue-500/40"
             >
-              <ArrowLeft size={17} />
+              <ArrowLeft size={18} />
             </button>
             <div>
-              <h1 className="text-[15px] font-semibold tracking-tight text-ink">Settings</h1>
-              <p className="text-[10.5px] text-muted">Profile, notifications, privacy and security.</p>
+              <h1 className="text-[17px] font-bold tracking-tight text-white">App Preferences</h1>
+              <p className="text-[11px] text-muted">Manage profile, notifications, privacy and session security.</p>
             </div>
           </div>
 
-          <div className="overflow-hidden rounded-2xl border border-line bg-panel shadow-float">
+          <div className="frosted-card overflow-hidden rounded-[26px] border border-blue-500/25 shadow-2xl">
             {tabBar}
-            <div className="px-5 py-5 sm:px-7">{body}</div>
+            <div className="px-6 py-6 sm:px-8">{body}</div>
           </div>
         </div>
       </div>
@@ -952,23 +954,23 @@ export default function SettingsModal({
   }
 
   return (
-    <div className="fixed inset-0 z-[90] grid animate-fade-in place-items-center p-4" role="dialog" aria-modal="true" aria-label="Settings">
-      <div className="absolute inset-0 bg-black/60 backdrop-blur-[2px]" onClick={onClose} />
-      <div className="relative flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-line bg-shell shadow-float">
-        <div className="flex items-center justify-between border-b border-line/70 px-5 py-3.5">
-          <h2 className="text-[13.5px] font-semibold text-ink">Settings</h2>
+    <div className="fixed inset-0 z-[90] grid animate-fade-in place-items-center p-4 bg-black/75 backdrop-blur-md" role="dialog" aria-modal="true" aria-label="Settings">
+      <div className="absolute inset-0" onClick={onClose} />
+      <div className="frosted-card relative flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-[26px] border border-blue-500/25 shadow-2xl animate-pop-in">
+        <div className="flex items-center justify-between border-b border-line/70 px-6 py-4">
+          <h2 className="text-[15px] font-bold text-white">Settings & Preferences</h2>
           <button
             onClick={onClose}
             aria-label="Close settings"
             className="icon-btn-sm"
           >
-            <X size={17} />
+            <X size={18} />
           </button>
         </div>
 
         {tabBar}
 
-        <div className="slim-scroll overflow-y-auto px-5 py-4">{body}</div>
+        <div className="slim-scroll overflow-y-auto px-6 py-5">{body}</div>
       </div>
     </div>
   );

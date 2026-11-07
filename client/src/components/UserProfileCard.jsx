@@ -1,15 +1,10 @@
 import { useEffect, useRef } from "react";
-import { X, MessageSquare, Ban, ShieldCheck, UserPlus, UserCheck, Clock, Lock, Link2 } from "lucide-react";
+import { X, MessageSquare, Ban, ShieldCheck, UserPlus, UserCheck, Clock, Lock, Link2, Sparkles } from "lucide-react";
 import Avatar from "./Avatar.jsx";
 import { lastSeenText } from "./MessageBubble.jsx";
 import { toast } from "../lib/toast.js";
 import { useFocusTrap } from "../lib/focusTrap.js";
 
-// Instagram-style profile card for any user you see (message sender, search
-// result, /u/:username deep link). Shows the follow relation with Accept /
-// Decline for incoming requests, follower/following counts, a shareable
-// profile link, and presence — masked to "Offline" by the server for private
-// accounts you don't follow.
 export default function UserProfileCard({
   user,
   meId,
@@ -35,13 +30,12 @@ export default function UserProfileCard({
   }, [onClose]);
 
   if (!user) return null;
-  // server-enriched fields ride ON the user object (see App.refreshProfileCard)
   const counts = user.counts;
   const relation = user.relation;
   const isMe = user.id === meId;
   const iFollow = relation?.iFollow ?? "none";
   const theyFollow = relation?.theyFollow ?? "none";
-  const incoming = theyFollow === "pending"; // they asked to follow ME
+  const incoming = theyFollow === "pending";
 
   async function shareProfile() {
     const url = `${window.location.origin}/u/${user.username}`;
@@ -49,13 +43,10 @@ export default function UserProfileCard({
       await navigator.clipboard.writeText(url);
       toast("Profile link copied", "success");
     } catch {
-      // clipboard blocked (http/insecure context) — show the link instead
       toast(url, "success");
     }
   }
 
-  // follow-state button: none -> Follow (or "Request" for private accounts),
-  // pending -> "Requested" (click to unsend), accepted -> "Following"
   const followBtn =
     iFollow === "accepted"
       ? { label: "Following", icon: UserCheck, act: () => onUnfollow?.(user.id) }
@@ -66,7 +57,7 @@ export default function UserProfileCard({
 
   return (
     <div
-      className="fixed inset-0 z-50 grid animate-fade-in place-items-center bg-black/60 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 grid animate-fade-in place-items-center bg-black/75 p-4 backdrop-blur-md"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -74,66 +65,79 @@ export default function UserProfileCard({
     >
       <div
         ref={cardRef}
-        className="w-full max-w-[340px] rounded-2xl border border-line bg-shell p-5 text-center shadow-float animate-pop-in"
+        className="frosted-card relative w-full max-w-[360px] overflow-hidden rounded-[28px] border border-blue-500/25 p-6 text-center shadow-2xl animate-pop-in"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex justify-end">
+        {/* Ambient header glow */}
+        <div className="pointer-events-none absolute -left-10 -top-10 h-32 w-32 rounded-full bg-blue-600/20 blur-2xl" />
+        <div className="pointer-events-none absolute -right-10 -top-10 h-32 w-32 rounded-full bg-blue-400/10 blur-2xl" />
+
+        <div className="relative flex justify-end">
           <button type="button" onClick={onClose} className="icon-btn-sm -mr-1 -mt-1" aria-label="Close">
-            <X size={16} />
+            <X size={17} />
           </button>
         </div>
-        <div className="-mt-5 flex justify-center">
+
+        {/* Profile Avatar */}
+        <div className="-mt-3 flex justify-center">
           <Avatar
             user={user}
             online={user.status === "ONLINE" ? true : user.status === "OFFLINE" ? false : undefined}
-            size={76}
-            ringClass="ring-2 ring-line/70 ring-offset-2 ring-offset-shell"
+            size={84}
+            ringClass="ring-4 ring-blue-500/30 ring-offset-4 ring-offset-shell shadow-xl"
           />
         </div>
-        <h3 className="mt-3 flex items-center justify-center gap-1.5 text-[15px] font-semibold tracking-tight text-ink">
+
+        <h3 className="mt-3.5 flex items-center justify-center gap-1.5 text-[17px] font-bold tracking-tight text-ink">
           {user.username}
           {user.isPrivate && (
             <span title="Private account">
-              <Lock size={12} className="text-muted" />
+              <Lock size={13} className="text-muted" />
             </span>
           )}
         </h3>
-        <p className="mt-0.5 text-[10.5px] text-muted">{lastSeenText(user.lastSeen, user.status)}</p>
+        <p className="mt-0.5 text-[11.5px] font-medium text-emerald-400">
+          {lastSeenText(user.lastSeen, user.status)}
+        </p>
 
-        {/* follower / following / mutual rooms */}
-        <div className="mt-3 grid grid-cols-3 gap-1 rounded-xl border border-line/60 bg-raised/40 py-2.5">
+        {/* Counts */}
+        <div className="mt-4 grid grid-cols-3 gap-1 rounded-2xl border border-line/70 bg-raised/40 py-3 shadow-xs">
           {[
             ["Followers", counts?.followers],
             ["Following", counts?.following],
             ["Mutuals", sharedChannels.length],
           ].map(([label, value]) => (
             <div key={label}>
-              <p className="text-[13px] font-semibold tabular-nums text-ink">{value ?? "–"}</p>
-              <p className="text-[8.5px] uppercase tracking-[0.1em] text-muted">{label}</p>
+              <p className="text-[15px] font-extrabold tabular-nums text-ink">{value ?? "–"}</p>
+              <p className="text-[9px] font-bold uppercase tracking-[0.14em] text-muted">{label}</p>
             </div>
           ))}
         </div>
 
         {sharedChannels.length > 0 && (
-          <p className="mt-2 text-[10px] text-muted">
+          <p className="mt-2.5 text-[11px] text-muted">
             {sharedChannels.length === 1
               ? "Shares 1 conversation with you"
               : `Shares ${sharedChannels.length} conversations with you`}
           </p>
         )}
 
-        {/* incoming follow request — accept or decline right here */}
+        {/* Incoming follow request banner */}
         {!isMe && incoming && (
-          <div className="mt-3 rounded-xl border border-accent/20 bg-accent/[0.07] p-2.5 text-left">
-            <p className="text-[10.5px] font-medium text-accent-text">Sent you a follow request</p>
+          <div className="mt-3.5 rounded-2xl border border-blue-500/30 bg-blue-950/30 p-3 text-left">
+            <p className="text-[11px] font-bold text-blue-300">Sent you a follow request</p>
             <div className="mt-2 flex gap-2">
-              <button type="button" onClick={() => onAcceptFollow?.(user.id)} className="btn-primary flex-1 px-2 py-1.5 text-[10.5px]">
+              <button
+                type="button"
+                onClick={() => onAcceptFollow?.(user.id)}
+                className="btn-primary flex-1 px-3 py-1.5 text-[11px] font-bold"
+              >
                 Accept
               </button>
               <button
                 type="button"
                 onClick={() => onDeclineFollow?.(user.id)}
-                className="flex-1 rounded-lg border border-line py-1.5 text-[10.5px] font-semibold text-muted transition hover:bg-hover hover:text-ink active:scale-95"
+                className="flex-1 rounded-xl border border-line py-1.5 text-[11px] font-semibold text-muted transition hover:bg-hover hover:text-white"
               >
                 Decline
               </button>
@@ -141,26 +145,27 @@ export default function UserProfileCard({
           </div>
         )}
 
+        {/* Primary Action Buttons */}
         {!isMe && !blocked && (
-          <div className="mt-3 flex gap-2">
+          <div className="mt-4 flex gap-2">
             <button
               type="button"
               onClick={followBtn.act}
-              className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl py-2 text-[11px] font-semibold transition active:scale-[0.98] ${
+              className={`flex flex-1 items-center justify-center gap-2 rounded-xl py-2.5 text-[12px] font-bold transition active:scale-[0.98] ${
                 iFollow === "accepted"
-                  ? "border border-line bg-transparent text-muted hover:bg-hover hover:text-ink"
-                  : "bg-accent text-white shadow-sm hover:bg-accent-hover"
+                  ? "border border-line/80 bg-shell/80 text-muted hover:border-blue-500/40 hover:bg-hover hover:text-white"
+                  : "bg-gradient-to-r from-blue-600 to-blue-700 text-white shadow-md shadow-blue-600/30 hover:from-blue-500 hover:to-blue-600"
               }`}
             >
-              <FollowIcon size={14} /> {followBtn.label}
+              <FollowIcon size={15} /> {followBtn.label}
             </button>
             {onMessage && (
               <button
                 type="button"
                 onClick={() => onMessage(user.id)}
-                className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-line bg-transparent py-2 text-[11px] font-semibold text-muted transition hover:bg-hover hover:text-ink active:scale-[0.98]"
+                className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-line/80 bg-shell/80 py-2.5 text-[12px] font-bold text-ink transition hover:border-blue-500/40 hover:bg-hover hover:text-white active:scale-[0.98]"
               >
-                <MessageSquare size={14} /> Message
+                <MessageSquare size={15} className="text-blue-400" /> Message
               </button>
             )}
           </div>
@@ -169,29 +174,28 @@ export default function UserProfileCard({
         <button
           type="button"
           onClick={shareProfile}
-          className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-line bg-transparent py-2 text-[10.5px] font-medium text-muted transition hover:bg-hover hover:text-ink active:scale-[0.98]"
-          title={`Copy link to /u/${user.username}`}
+          className="mt-2.5 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-line/80 bg-shell/60 py-2.5 text-[11.5px] font-semibold text-muted transition hover:border-blue-500/30 hover:bg-hover hover:text-white"
         >
-          <Link2 size={13} /> Share profile
+          <Link2 size={14} className="text-blue-400" /> Share profile link
         </button>
 
         {!isMe && onToggleBlock && (
           <button
             type="button"
             onClick={() => onToggleBlock(!blocked)}
-            className={`mt-2 inline-flex w-full items-center justify-center gap-2 rounded-xl border py-2 text-[10.5px] font-semibold transition active:scale-[0.98] ${
+            className={`mt-2 inline-flex w-full items-center justify-center gap-2 rounded-xl border py-2 text-[11px] font-bold transition ${
               blocked
-                ? "border-line bg-transparent text-muted hover:bg-hover hover:text-ink"
-                : "border-red-500/25 bg-red-500/10 text-red-300 hover:bg-red-500/15"
+                ? "border-line bg-shell text-muted hover:bg-hover hover:text-white"
+                : "border-red-500/25 bg-red-950/20 text-red-300 hover:bg-red-900/30"
             }`}
-            title={blocked ? "Allow DMs again" : "Stop DMs with this user"}
           >
             {blocked ? <ShieldCheck size={14} /> : <Ban size={14} />}
-            {blocked ? "Unblock" : "Block"} {user.username}
+            {blocked ? "Unblock User" : "Block User"}
           </button>
         )}
+
         {isMe && (
-          <span className="mt-3 inline-block rounded-full bg-accent/15 px-2.5 py-1 text-[9.5px] font-semibold text-accent-text">
+          <span className="mt-4 inline-block rounded-full border border-blue-500/30 bg-blue-600/15 px-3 py-1 text-[10.5px] font-extrabold uppercase tracking-wider text-blue-300">
             This is you
           </span>
         )}

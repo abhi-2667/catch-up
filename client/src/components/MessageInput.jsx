@@ -1,8 +1,6 @@
 import { forwardRef, lazy, Suspense, useEffect, useImperativeHandle, useRef, useState } from "react";
-// emoji-picker-react is ~200kB and only appears once someone opens the
-// picker, so it's split out of the initial bundle and fetched on first open
 const EmojiPicker = lazy(() => import("emoji-picker-react"));
-import { SendHorizonal, SmilePlus, Paperclip, X, Loader2, FileText, BarChart3, Plus } from "lucide-react";
+import { SendHorizonal, SmilePlus, Paperclip, X, Loader2, FileText, BarChart3, Plus, Sparkles } from "lucide-react";
 import { emitAck, makeClientId } from "../emitAck.js";
 import { api } from "../api.js";
 import { toast } from "../lib/toast.js";
@@ -22,14 +20,8 @@ const ACCEPTED = [
 ];
 const ACCEPT_ATTR = [...ACCEPTED, ".txt", ".md"].join(",");
 
-// Per-conversation composer drafts, keyed by channelId. Module-level so a
-// draft survives switching chats (and even a remount of the composer).
-// Cleared automatically when its message is sent.
 const drafts = new Map();
 
-// The sidebar reads this to flag conversations with unsent text ("Draft").
-// Only stashed drafts are visible here — the text in the chat you're
-// currently typing in is already on screen, no badge needed.
 export function getDraft(channelId) {
   const t = drafts.get(channelId);
   return typeof t === "string" && t.trim() ? t : "";
@@ -48,13 +40,12 @@ export default forwardRef(function MessageInput(
 ) {
   const [value, setValue] = useState("");
   const [showEmoji, setShowEmoji] = useState(false);
-  const [mention, setMention] = useState(null); // active "@prefix" before the caret
+  const [mention, setMention] = useState(null);
   const [mentionIdx, setMentionIdx] = useState(0);
   const [file, setFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState("");
   const [fileError, setFileError] = useState("");
   const [uploading, setUploading] = useState(false);
-  // poll composer: null = closed. options always keeps ≥2 slots (max 6).
   const [pollDraft, setPollDraft] = useState(null);
   const typingTimer = useRef(null);
   const typingOn = useRef(false);
@@ -70,12 +61,10 @@ export default forwardRef(function MessageInput(
     return () => document.removeEventListener("mousedown", onDoc);
   }, []);
 
-  // keep the latest text reachable from the effect cleanup below
   const valueRef = useRef("");
   valueRef.current = value;
 
   useEffect(() => {
-    // restore this conversation's saved draft (if any), else start blank
     setValue(drafts.get(channelId) ?? "");
     setShowEmoji(false);
     setMention(null);
@@ -89,12 +78,10 @@ export default forwardRef(function MessageInput(
     });
     return () => {
       if (socket && channelId && typingOn.current) socket.emit("typing_stop", { channelId });
-      // stash the draft for the conversation we're leaving (this cleanup
-      // also fires on unmount, so the draft survives a full remount too)
       if (valueRef.current.trim()) drafts.set(channelId, valueRef.current);
       else drafts.delete(channelId);
     };
-  }, [channelId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [channelId]);
 
   useEffect(
     () => () => {
@@ -120,11 +107,11 @@ export default forwardRef(function MessageInput(
   function stageFile(f) {
     if (!f) return;
     if (!ACCEPTED.includes(f.type)) {
-      setFileError("That file type isn't supported (images, PDF, txt, md, zip).");
+      setFileError("File type unsupported (images, PDF, txt, md, zip).");
       return;
     }
     if (f.size > MAX_FILE_BYTES) {
-      setFileError("File is too big (max 10 MB).");
+      setFileError("File exceeds 10 MB limit.");
       return;
     }
     setFileError("");
@@ -135,7 +122,6 @@ export default forwardRef(function MessageInput(
     });
   }
 
-  // ChatView's drop-zone talks to the staged attachment through here
   useImperativeHandle(ref, () => ({ stageFile }), []);
 
   function onPickFile(e) {
@@ -144,7 +130,6 @@ export default forwardRef(function MessageInput(
     stageFile(f);
   }
 
-  // Ctrl/Cmd+V a screenshot straight into the conversation
   function onPaste(e) {
     const items = e.clipboardData?.items;
     if (!items) return;
@@ -180,13 +165,9 @@ export default forwardRef(function MessageInput(
     }
   }
 
-  // ---- @mention typeahead --------------------------------------------------
-  // while an "@word" sits right before the caret, offer matching members;
-  // Enter/Tab insert, arrows navigate, Esc dismisses (Enter still sends when
-  // nothing matches)
   function detectMention(text, caret) {
     const m = text.slice(0, caret).match(/(^|[\s(])@([A-Za-z0-9_.-]{0,32})$/);
-    return m ? { query: m[2], start: caret - m[2].length - 1 } : null; // start = index of the '@'
+    return m ? { query: m[2], start: caret - m[2].length - 1 } : null;
   }
 
   const mentionMatches = mention
@@ -218,10 +199,8 @@ export default forwardRef(function MessageInput(
   async function send(poll = null) {
     const text = value.trim();
     if ((!text && !file && !poll) || !socket || !channelId || uploading) return;
-    // offline: keep everything on screen (the draft survives), just say why
-    // it isn't leaving instead of failing silently on Enter
     if (disabled) {
-      toast("You're offline — this sends the moment you reconnect.", "info");
+      toast("You're offline — message will send when connected.", "info");
       return;
     }
     let att = null;
@@ -251,8 +230,6 @@ export default forwardRef(function MessageInput(
       isDeleted: false,
       reactions: [],
       attachment: att ?? undefined,
-      // provisional poll: option ids are temp until the ack brings the real
-      // row back (reconcileList swaps the whole message object)
       ...(poll
         ? {
             poll: {
@@ -278,7 +255,7 @@ export default forwardRef(function MessageInput(
     }
     clearTimeout(typingTimer.current);
     setValue("");
-    drafts.delete(channelId); // sent — no longer a pending draft
+    drafts.delete(channelId);
     setShowEmoji(false);
     setMention(null);
     clearStaged();
@@ -295,8 +272,8 @@ export default forwardRef(function MessageInput(
     })
       .then((real) => {
         if (real?.id) onAcked?.(clientId, real);
-        else if (real === undefined) onFailed?.(clientId); // socket down — never attempted
-        else onFailed?.(clientId, real?.error); // server rejected it — instant fail
+        else if (real === undefined) onFailed?.(clientId);
+        else onFailed?.(clientId, real?.error);
       })
       .catch(() => onFailed?.(clientId));
   }
@@ -304,12 +281,10 @@ export default forwardRef(function MessageInput(
   const canSend = (value.trim() || file) && !disabled && !uploading;
   const remaining = MAX_MESSAGE_CHARS - value.length;
 
-  // ---- poll composer helpers ----------------------------------------------
   const pollOpts = pollDraft?.options ?? [];
   const pollQuestion = pollDraft?.question ?? "";
   const filledOpts = pollOpts.map((o) => o.trim()).filter(Boolean);
-  const pollValid =
-    !!pollDraft && pollQuestion.trim().length > 0 && filledOpts.length >= 2;
+  const pollValid = !!pollDraft && pollQuestion.trim().length > 0 && filledOpts.length >= 2;
   const pollError =
     pollDraft &&
     (pollQuestion.trim()
@@ -332,321 +307,340 @@ export default forwardRef(function MessageInput(
   }
 
   return (
-    <div ref={wrapRef} className="relative shrink-0 border-t border-line/60 bg-app/90 px-3 pb-[max(0.65rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur-md sm:px-5 sm:pt-2.5">
-      <div className="mx-auto w-full max-w-[800px]">
-      {showEmoji && (
-        <div className="absolute bottom-[64px] right-3 z-30 overflow-hidden rounded-2xl border border-line bg-panel shadow-float animate-pop-in sm:bottom-[84px]">
-          <Suspense
-            fallback={
-              <div className="grid h-[360px] w-[320px] place-items-center">
-                <span className="h-6 w-6 animate-spin rounded-full border-2 border-line border-t-accent" />
-              </div>
-            }
-          >
-            <EmojiPicker
-              onEmojiClick={(d) => {
-                setValue((v) => {
-                  const next = v + d.emoji;
-                  emitTyping(next);
-                  return next;
-                });
-                requestAnimationFrame(() => taRef.current && autoresize(taRef.current));
-              }}
-              height={360}
-              width={320}
-              previewConfig={{ showPreview: false }}
-            />
-          </Suspense>
-        </div>
-      )}
-
-      {mention && mentionMatches.length > 0 && (
-        <div
-          className="absolute bottom-[64px] left-3 z-30 w-64 overflow-hidden rounded-xl border border-line bg-panel py-1 shadow-float animate-pop-in sm:bottom-[84px]"
-          role="listbox"
-          aria-label="Mention someone"
-        >
-          <p className="px-3 py-1.5 text-[9.5px] font-semibold uppercase tracking-[0.12em] text-muted">
-            Mention someone
-          </p>
-          {mentionMatches.map((u, i) => (
-            <button
-              key={u.id}
-              type="button"
-              role="option"
-              aria-selected={i === mentionIdx}
-              onMouseDown={(e) => {
-                e.preventDefault(); // keep the textarea focused
-                pickMention(u);
-              }}
-              onMouseEnter={() => setMentionIdx(i)}
-              className={`flex w-full items-center gap-2.5 px-3 py-2 text-left transition ${
-                i === mentionIdx ? "bg-accent/15" : "hover:bg-hover"
-              }`}
+    <div
+      ref={wrapRef}
+      className="relative shrink-0 border-t border-line/70 bg-shell/90 px-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2.5 backdrop-blur-md sm:px-6 sm:pt-3"
+    >
+      <div className="mx-auto w-full max-w-[820px]">
+        {/* Emoji picker flyout */}
+        {showEmoji && (
+          <div className="absolute bottom-[72px] right-4 z-40 overflow-hidden rounded-2xl border border-blue-500/25 bg-panel shadow-2xl animate-pop-in sm:bottom-[88px] sm:right-6">
+            <Suspense
+              fallback={
+                <div className="grid h-[360px] w-[320px] place-items-center">
+                  <span className="h-6 w-6 animate-spin rounded-full border-2 border-line border-t-blue-500" />
+                </div>
+              }
             >
-              <Avatar user={u} size={22} />
-              <span className="truncate text-[12px] font-medium text-ink">{u.username}</span>
-            </button>
-          ))}
-          <p className="border-t border-line/70 px-3 py-1.5 text-[9px] text-muted">
-            ↑↓ to navigate · Enter to insert · Esc to dismiss
-          </p>
-        </div>
-      )}
-
-      {replyTo && (
-        <div className="mb-2 flex items-center gap-2 rounded-lg border-l-2 border-accent/60 bg-accent-surface/70 px-2.5 py-1.5 animate-fade-in">
-          <div className="min-w-0 flex-1">
-            <p className="text-[9.5px] font-semibold uppercase tracking-[0.1em] text-accent-text">
-              Replying to {replyTo.sender?.username ?? "someone"}
-            </p>
-            <p className="truncate text-[10.5px] text-muted">
-              {replyTo.isDeleted ? "Message deleted" : replyTo.content || "Attachment"}
-            </p>
+              <EmojiPicker
+                onEmojiClick={(d) => {
+                  setValue((v) => {
+                    const next = v + d.emoji;
+                    emitTyping(next);
+                    return next;
+                  });
+                  requestAnimationFrame(() => taRef.current && autoresize(taRef.current));
+                }}
+                height={360}
+                width={320}
+                previewConfig={{ showPreview: false }}
+              />
+            </Suspense>
           </div>
-          <button
-            onClick={onClearReply}
-            title="Cancel reply"
-            aria-label="Cancel reply"
-            className="icon-btn-sm shrink-0"
+        )}
+
+        {/* Mention autocomplete dropdown */}
+        {mention && mentionMatches.length > 0 && (
+          <div
+            className="absolute bottom-[72px] left-4 z-40 w-72 overflow-hidden rounded-2xl border border-blue-500/25 bg-panel py-1.5 shadow-2xl animate-pop-in sm:bottom-[88px]"
+            role="listbox"
+            aria-label="Mention someone"
           >
-            <X size={14} />
-          </button>
-        </div>
-      )}
-
-      {(file || fileError) && (
-        <div className="mb-2">
-          {file && (
-            <div className="flex items-center gap-2.5 rounded-xl border border-line/70 bg-panel px-2.5 py-2 animate-fade-in">
-              {previewUrl ? (
-                <img src={previewUrl} alt={file.name} className="h-10 w-10 rounded-lg object-cover" />
-              ) : (
-                <span className="grid h-10 w-10 place-items-center rounded-lg bg-raised text-muted ring-1 ring-line/70">
-                  <FileText size={18} />
-                </span>
-              )}
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[12px] font-medium text-ink">{file.name}</span>
-                <span className="text-[10px] tabular-nums text-muted">
-                  {uploading ? "Uploading…" : formatBytes(file.size)}
-                </span>
-              </span>
-              {uploading ? (
-                <Loader2 size={16} className="animate-spin text-muted" />
-              ) : (
-                <button
-                  onClick={clearStaged}
-                  title="Remove file"
-                  aria-label="Remove file"
-                  className="icon-btn-sm"
-                >
-                  <X size={15} />
-                </button>
-              )}
-            </div>
-          )}
-          {fileError && (
-            <p className="mt-1.5 rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-1.5 text-[11px] text-red-300">{fileError}</p>
-          )}
-        </div>
-      )}
-
-      {pollDraft && (
-        <div className="mb-2 rounded-[12px] border border-accent/25 bg-accent-surface/50 p-3">
-          <div className="flex items-center justify-between">
-            <p className="flex items-center gap-1.5 text-[11px] font-semibold text-accent-text">
-              <BarChart3 size={14} /> New poll
+            <p className="px-3.5 py-1 text-[10px] font-bold uppercase tracking-[0.14em] text-blue-400">
+              Mention Member
             </p>
+            {mentionMatches.map((u, i) => (
+              <button
+                key={u.id}
+                type="button"
+                role="option"
+                aria-selected={i === mentionIdx}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  pickMention(u);
+                }}
+                onMouseEnter={() => setMentionIdx(i)}
+                className={`flex w-full items-center gap-2.5 px-3.5 py-2 text-left transition ${
+                  i === mentionIdx ? "bg-blue-600/25 text-white" : "hover:bg-hover text-ink"
+                }`}
+              >
+                <Avatar user={u} size={24} />
+                <span className="truncate text-[12.5px] font-semibold">{u.username}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Replying banner */}
+        {replyTo && (
+          <div className="mb-2 flex items-center gap-3 rounded-xl border border-blue-500/30 bg-blue-950/40 px-3.5 py-2 animate-fade-in">
+            <div className="min-w-0 flex-1">
+              <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-blue-300">
+                Replying to {replyTo.sender?.username ?? "someone"}
+              </p>
+              <p className="truncate text-[11.5px] text-muted">
+                {replyTo.isDeleted ? "Deleted message" : replyTo.content || "Attachment"}
+              </p>
+            </div>
             <button
-              onClick={() => setPollDraft(null)}
-              title="Cancel poll"
-              aria-label="Cancel poll"
+              onClick={onClearReply}
+              title="Cancel reply"
+              aria-label="Cancel reply"
               className="icon-btn-sm"
             >
               <X size={15} />
             </button>
           </div>
-          <input
-            value={pollQuestion}
-            onChange={(e) => setPollDraft((d) => ({ ...d, question: e.target.value }))}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && pollValid) {
-                e.preventDefault();
-                startPoll();
-              }
-              if (e.key === "Escape") setPollDraft(null);
-            }}
-            maxLength={200}
-            autoFocus
-            placeholder="Ask something…"
-            aria-label="Poll question"
-            className="field mt-2"
-          />
-          <div className="mt-2 space-y-1.5">
-            {pollOpts.map((o, i) => (
-              <div key={i} className="flex items-center gap-1.5">
-                <input
-                  value={o}
-                  onChange={(e) => setPollOpt(i, e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && pollValid) {
-                      e.preventDefault();
-                      startPoll();
-                    }
-                    if (e.key === "Escape") setPollDraft(null);
-                  }}
-                  maxLength={100}
-                  placeholder={`Option ${i + 1}`}
-                  aria-label={`Poll option ${i + 1}`}
-                  className="field py-1.5"
-                />
-                {pollOpts.length > 2 && (
+        )}
+
+        {/* Attached file preview */}
+        {(file || fileError) && (
+          <div className="mb-2">
+            {file && (
+              <div className="flex items-center gap-3 rounded-2xl border border-blue-500/30 bg-panel px-3.5 py-2.5 animate-fade-in shadow-md">
+                {previewUrl ? (
+                  <img src={previewUrl} alt={file.name} className="h-11 w-11 rounded-xl object-cover ring-1 ring-blue-500/30" />
+                ) : (
+                  <span className="grid h-11 w-11 place-items-center rounded-xl bg-blue-600/15 text-blue-400">
+                    <FileText size={20} />
+                  </span>
+                )}
+                <div className="min-w-0 flex-1">
+                  <span className="block truncate text-[13px] font-bold text-white">{file.name}</span>
+                  <span className="text-[10.5px] font-medium text-muted">
+                    {uploading ? "Uploading attachment…" : formatBytes(file.size)}
+                  </span>
+                </div>
+                {uploading ? (
+                  <Loader2 size={18} className="animate-spin text-blue-400" />
+                ) : (
                   <button
-                    onClick={() => setPollDraft((d) => ({ ...d, options: d.options.filter((_, idx) => idx !== i) }))}
-                    title="Remove option"
-                    aria-label={`Remove option ${i + 1}`}
-                    className="icon-btn-sm shrink-0"
+                    onClick={clearStaged}
+                    title="Remove file"
+                    aria-label="Remove file"
+                    className="icon-btn-sm"
                   >
-                    <X size={15} />
+                    <X size={16} />
                   </button>
                 )}
               </div>
-            ))}
-          </div>
-          <div className="mt-2 flex items-center gap-2">
-            {pollOpts.length < 6 && (
-              <button
-                onClick={() => setPollDraft((d) => ({ ...d, options: [...d.options, ""] }))}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[10.5px] font-medium text-accent-text transition hover:bg-accent/10"
-              >
-                <Plus size={13} /> Add option
-              </button>
             )}
-            <span className="ml-auto flex items-center gap-2">
-              {pollError && <span className="text-[10px] font-medium text-red-400">{pollError}</span>}
-              <button
-                onClick={startPoll}
-                disabled={!pollValid}
-                className="btn-primary px-3 py-1.5 text-[11px]"
-              >
-                <BarChart3 size={13} /> Start poll
-              </button>
-            </span>
+            {fileError && (
+              <p className="mt-1.5 rounded-xl border border-red-500/30 bg-red-950/40 px-3 py-1.5 text-[11.5px] text-red-300 font-medium">
+                {fileError}
+              </p>
+            )}
           </div>
-        </div>
-      )}
+        )}
 
-      <div
-        className={`flex items-end gap-1 rounded-[14px] border bg-panel/95 p-1.5 shadow-[0_8px_26px_-18px_rgb(15_23_42/0.7)] transition sm:p-1.5 ${
-          disabled
-            ? "border-amber-500/30"
-            : "border-line/70 focus-within:border-accent/40 focus-within:ring-2 focus-within:ring-accent/15"
-        }`}
-      >
-        <input ref={fileRef} type="file" accept={ACCEPT_ATTR} className="hidden" onChange={onPickFile} />
-        <button
-          onClick={() => fileRef.current?.click()}
-          title="Attach a file (images, PDF, txt, md, zip · 10 MB)"
-          aria-label="Attach a file"
-          className="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-muted transition hover:bg-hover hover:text-accent-text active:scale-95 disabled:opacity-40 sm:h-8 sm:w-8"
-        >
-          <Paperclip size={18} />
-        </button>
-        <button
-          onClick={() => setPollDraft((d) => (d ? null : { question: "", options: ["", ""] }))}
-          title="Create a poll"
-          aria-label="Create a poll"
-          aria-expanded={!!pollDraft}
-          className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl transition active:scale-95 disabled:opacity-40 sm:h-8 sm:w-8 ${
-            pollDraft ? "bg-accent/15 text-accent-text" : "text-muted hover:bg-hover hover:text-ink"
+        {/* Poll composer popout */}
+        {pollDraft && (
+          <div className="mb-2.5 rounded-2xl border border-blue-500/30 bg-panel p-4 shadow-xl">
+            <div className="flex items-center justify-between border-b border-line/60 pb-2">
+              <p className="flex items-center gap-2 text-[12px] font-bold text-blue-400">
+                <BarChart3 size={15} /> Create a Live Poll
+              </p>
+              <button
+                onClick={() => setPollDraft(null)}
+                title="Cancel poll"
+                aria-label="Cancel poll"
+                className="icon-btn-sm"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <input
+              value={pollQuestion}
+              onChange={(e) => setPollDraft((d) => ({ ...d, question: e.target.value }))}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && pollValid) {
+                  e.preventDefault();
+                  startPoll();
+                }
+                if (e.key === "Escape") setPollDraft(null);
+              }}
+              maxLength={200}
+              autoFocus
+              placeholder="What would you like to ask?"
+              aria-label="Poll question"
+              className="field mt-3 text-[13px]"
+            />
+            <div className="mt-3 space-y-2">
+              {pollOpts.map((o, i) => (
+                <div key={i} className="flex items-center gap-2">
+                  <input
+                    value={o}
+                    onChange={(e) => setPollOpt(i, e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && pollValid) {
+                        e.preventDefault();
+                        startPoll();
+                      }
+                      if (e.key === "Escape") setPollDraft(null);
+                    }}
+                    maxLength={100}
+                    placeholder={`Option ${i + 1}`}
+                    aria-label={`Poll option ${i + 1}`}
+                    className="field py-1.5 text-[12px]"
+                  />
+                  {pollOpts.length > 2 && (
+                    <button
+                      onClick={() => setPollDraft((d) => ({ ...d, options: d.options.filter((_, idx) => idx !== i) }))}
+                      title="Remove option"
+                      aria-label={`Remove option ${i + 1}`}
+                      className="icon-btn-sm shrink-0"
+                    >
+                      <X size={15} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+            <div className="mt-3 flex items-center justify-between gap-2">
+              {pollOpts.length < 6 && (
+                <button
+                  onClick={() => setPollDraft((d) => ({ ...d, options: [...d.options, ""] }))}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-blue-500/30 bg-blue-600/10 px-3 py-1.5 text-[11px] font-bold text-blue-300 transition hover:bg-blue-600/20"
+                >
+                  <Plus size={14} /> Add option
+                </button>
+              )}
+              <div className="ml-auto flex items-center gap-3">
+                {pollError && <span className="text-[11px] font-semibold text-red-400">{pollError}</span>}
+                <button
+                  onClick={startPoll}
+                  disabled={!pollValid}
+                  className="btn-primary px-4 py-1.5 text-[11.5px] font-bold"
+                >
+                  <BarChart3 size={14} /> Publish poll
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Floating Studio Composer Box */}
+        <div
+          className={`flex items-end gap-1.5 rounded-2xl border bg-panel/95 p-2 shadow-2xl backdrop-blur-xl transition-all duration-200 ${
+            disabled
+              ? "border-amber-500/40 bg-raised/50"
+              : "border-line/80 focus-within:border-blue-500/70 focus-within:ring-4 focus-within:ring-blue-500/15 focus-within:shadow-[0_0_25px_-4px_rgba(59,130,246,0.35)]"
           }`}
         >
-          <BarChart3 size={18} />
-        </button>
-        <textarea
-          ref={taRef}
-          rows={1}
-          value={value}
-          maxLength={MAX_MESSAGE_CHARS}
-          onChange={(e) => {
-            setValue(e.target.value);
-            emitTyping(e.target.value);
-            autoresize(e.target);
-            setMention(detectMention(e.target.value, e.target.selectionStart ?? e.target.value.length));
-            setMentionIdx(0);
-          }}
-          onPaste={onPaste}
-          onKeyDown={(e) => {
-            if (mention && mentionMatches.length > 0) {
-              if (e.key === "ArrowDown") {
-                e.preventDefault();
-                setMentionIdx((i) => (i + 1) % mentionMatches.length);
-                return;
-              }
-              if (e.key === "ArrowUp") {
-                e.preventDefault();
-                setMentionIdx((i) => (i - 1 + mentionMatches.length) % mentionMatches.length);
-                return;
-              }
-              if (e.key === "Enter" || e.key === "Tab") {
-                e.preventDefault();
-                pickMention(mentionMatches[mentionIdx]);
-                return;
-              }
-              if (e.key === "Escape") {
-                e.preventDefault();
-                setMention(null);
-                return;
-              }
-            }
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              send();
-            }
-          }}
-          placeholder={disabled ? "You're offline — messages send once you're back…" : "Write a message…"}
-          aria-disabled={disabled}
-          title="Enter to send · Shift+Enter for a new line"
-          aria-label="Write a message"
-          className="max-h-[132px] min-h-[33px] min-w-0 flex-1 resize-none bg-transparent px-1.5 py-2 text-[16px] leading-5 text-ink outline-none placeholder:text-muted/70 focus-visible:outline-none sm:px-2 sm:text-[14px]"
-        />
-        {remaining <= 200 && (
-          <span
-            title={`${remaining} characters left`}
-            aria-live="polite"
-            className={`shrink-0 pb-2 pr-0.5 text-[9.5px] tabular-nums ${
-              remaining <= 20 ? "font-semibold text-red-400" : remaining <= 100 ? "text-amber-400" : "text-muted/80"
+          <input ref={fileRef} type="file" accept={ACCEPT_ATTR} className="hidden" onChange={onPickFile} />
+
+          {/* Attach file button */}
+          <button
+            onClick={() => fileRef.current?.click()}
+            title="Attach a file (images, PDF, txt, md, zip)"
+            aria-label="Attach a file"
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-muted transition hover:bg-hover hover:text-blue-400 active:scale-95"
+          >
+            <Paperclip size={18} strokeWidth={2} />
+          </button>
+
+          {/* Poll button */}
+          <button
+            onClick={() => setPollDraft((d) => (d ? null : { question: "", options: ["", ""] }))}
+            title="Create live poll"
+            aria-label="Create a poll"
+            aria-expanded={!!pollDraft}
+            className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl transition active:scale-95 ${
+              pollDraft ? "bg-blue-600/20 text-blue-400" : "text-muted hover:bg-hover hover:text-blue-400"
             }`}
           >
-            {remaining}
-          </span>
-        )}
-        <button
-          onClick={() => setShowEmoji((s) => !s)}
-          title="Add emoji"
-          aria-label="Add emoji"
-          aria-expanded={showEmoji}
-          className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl transition active:scale-95 disabled:opacity-40 sm:h-8 sm:w-8 ${
-            showEmoji ? "bg-accent/15 text-accent-text" : "text-muted hover:bg-hover hover:text-ink"
-          }`}
-        >
-          <SmilePlus size={18} />
-        </button>
-        <button
-          onClick={() => send()}
-          disabled={!canSend}
-          title={disabled && (value.trim() || file) ? "You're offline — reconnecting to send" : "Send"}
-          aria-label={disabled && (value.trim() || file) ? "Send message when back online" : "Send message"}
-          className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl transition active:scale-95 sm:h-9 sm:w-9 ${
-            canSend
-              ? "message-bubble--mine text-white shadow-md shadow-accent/20 hover:brightness-110"
-              : "cursor-not-allowed bg-ink/[0.055] text-muted"
-          }`}
-        >
-          {uploading ? <Loader2 size={18} className="animate-spin" /> : <SendHorizonal size={18} />}
-        </button>
-      </div>
+            <BarChart3 size={18} strokeWidth={2} />
+          </button>
+
+          {/* Text input area */}
+          <textarea
+            ref={taRef}
+            rows={1}
+            value={value}
+            maxLength={MAX_MESSAGE_CHARS}
+            onChange={(e) => {
+              setValue(e.target.value);
+              emitTyping(e.target.value);
+              autoresize(e.target);
+              setMention(detectMention(e.target.value, e.target.selectionStart ?? e.target.value.length));
+              setMentionIdx(0);
+            }}
+            onPaste={onPaste}
+            onKeyDown={(e) => {
+              if (mention && mentionMatches.length > 0) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setMentionIdx((i) => (i + 1) % mentionMatches.length);
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setMentionIdx((i) => (i - 1 + mentionMatches.length) % mentionMatches.length);
+                  return;
+                }
+                if (e.key === "Enter" || e.key === "Tab") {
+                  e.preventDefault();
+                  pickMention(mentionMatches[mentionIdx]);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setMention(null);
+                  return;
+                }
+              }
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                send();
+              }
+            }}
+            placeholder={disabled ? "Reconnecting to network…" : "Type a message… (Enter to send, Shift+Enter for new line)"}
+            aria-disabled={disabled}
+            aria-label="Write a message"
+            className="max-h-[140px] min-h-[36px] min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-[14px] leading-5 text-ink outline-none placeholder:text-muted/60"
+          />
+
+          {/* Remaining character counter */}
+          {remaining <= 200 && (
+            <span
+              title={`${remaining} characters left`}
+              aria-live="polite"
+              className={`shrink-0 pb-2 pr-1 text-[10px] font-bold tabular-nums ${
+                remaining <= 20 ? "text-red-400" : remaining <= 100 ? "text-amber-400" : "text-blue-400"
+              }`}
+            >
+              {remaining}
+            </span>
+          )}
+
+          {/* Emoji button */}
+          <button
+            onClick={() => setShowEmoji((s) => !s)}
+            title="Insert emoji"
+            aria-label="Add emoji"
+            aria-expanded={showEmoji}
+            className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl transition active:scale-95 ${
+              showEmoji ? "bg-blue-600/20 text-blue-400" : "text-muted hover:bg-hover hover:text-blue-400"
+            }`}
+          >
+            <SmilePlus size={18} strokeWidth={2} />
+          </button>
+
+          {/* Send button */}
+          <button
+            onClick={() => send()}
+            disabled={!canSend}
+            title={disabled ? "Reconnecting to send..." : "Send message"}
+            aria-label="Send message"
+            className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl transition-all duration-200 active:scale-95 ${
+              canSend
+                ? "bg-gradient-to-r from-blue-600 to-blue-700 text-white shadow-lg shadow-blue-500/40 hover:scale-105 hover:from-blue-500 hover:to-blue-600"
+                : "cursor-not-allowed bg-raised text-muted/40"
+            }`}
+          >
+            {uploading ? <Loader2 size={18} className="animate-spin" /> : <SendHorizonal size={18} strokeWidth={2.2} />}
+          </button>
+        </div>
       </div>
     </div>
   );

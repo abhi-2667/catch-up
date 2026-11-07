@@ -1202,27 +1202,27 @@ function Shell() {
     return (
       <div className="grid h-full place-items-center bg-app">
         <div className="w-full max-w-md px-6">
-          <div className="flex items-center gap-3">
-            <span className="grid h-10 w-10 place-items-center rounded-xl bg-accent text-white shadow-sm">
-              <MessageCircleHeart size={19} />
+          <div className="flex items-center gap-3.5">
+            <span className="grid h-11 w-11 place-items-center rounded-2xl bg-gradient-to-br from-blue-500 to-blue-700 text-white shadow-lg shadow-blue-500/30 glow-accent">
+              <MessageCircleHeart size={21} strokeWidth={2.2} />
             </span>
             <div className="flex-1 space-y-2">
-              <div className="skeleton h-3.5 w-32 rounded-full" />
-              <div className="skeleton h-3 w-48 rounded-full" />
+              <div className="skeleton h-4 w-36 rounded-full" />
+              <div className="skeleton h-3 w-52 rounded-full" />
             </div>
           </div>
-          <div className="mt-6 space-y-2">
+          <div className="mt-7 space-y-2.5">
             {[0, 1, 2].map((i) => (
-              <div key={i} className="flex items-center gap-3 rounded-xl border border-line/70 bg-panel p-3">
-                <div className="skeleton h-10 w-10 rounded-lg" />
-                <div className="flex-1 space-y-1.5">
-                  <div className="skeleton h-3 w-2/5 rounded-full" />
+              <div key={i} className="flex items-center gap-3.5 rounded-2xl border border-line/70 bg-panel/80 p-3.5">
+                <div className="skeleton h-10 w-10 rounded-xl" />
+                <div className="flex-1 space-y-2">
+                  <div className="skeleton h-3.5 w-2/5 rounded-full" />
                   <div className="skeleton h-2.5 w-3/5 rounded-full" />
                 </div>
               </div>
             ))}
           </div>
-          <p className="mt-4 text-center text-[10px] text-muted">Loading Hearth…</p>
+          <p className="mt-5 text-center text-[11px] font-semibold text-blue-400">Connecting to Hearth workspace…</p>
         </div>
       </div>
     );

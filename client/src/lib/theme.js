@@ -6,7 +6,8 @@ export function initTheme() {
   try {
     saved = localStorage.getItem(KEY);
   } catch {}
-  document.documentElement.classList.toggle("dark", saved !== "light");
+  const isDarkMode = saved ? saved === "dark" : true;
+  document.documentElement.classList.toggle("dark", isDarkMode);
 }
 
 export function isDark() {
@@ -18,4 +19,7 @@ export function setTheme(dark) {
   try {
     localStorage.setItem(KEY, dark ? "dark" : "light");
   } catch {}
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("hearth:theme"));
+  }
 }

@@ -21,7 +21,12 @@ import {
   Pencil,
   Settings,
   MessageCircleHeart,
+  Sparkles,
+  Command,
+  Sun,
+  Moon,
 } from "lucide-react";
+import { isDark, setTheme } from "../lib/theme.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { listStamp, timeAgo } from "./MessageBubble.jsx";
 import Avatar from "./Avatar.jsx";
@@ -38,7 +43,6 @@ const TABS = [
   ["groups", "Groups"],
 ];
 
-// message-body snippet with the search term highlighted
 function Snippet({ text, q }) {
   if (!text) return null;
   const i = q ? text.toLowerCase().indexOf(q.toLowerCase()) : -1;
@@ -49,7 +53,7 @@ function Snippet({ text, q }) {
     <>
       {start > 0 ? "…" : ""}
       {text.slice(start, i)}
-      <mark className="rounded bg-accent/25 px-0.5 text-inherit">{text.slice(i, i + q.length)}</mark>
+      <mark className="rounded bg-blue-500/30 px-1 text-blue-200">{text.slice(i, i + q.length)}</mark>
       {text.slice(i + q.length, end)}
       {end < text.length ? "…" : ""}
     </>
@@ -77,28 +81,27 @@ export default function Sidebar({
   peopleRefreshKey = 0,
 }) {
   const { user, logout } = useAuth();
+  const [dark, setDark] = useState(() => isDark());
   const [tab, setTab] = useState("all");
   const [profileMenu, setProfileMenu] = useState(false);
   const [query, setQuery] = useState("");
-  const [msgResults, setMsgResults] = useState([]); // global message search
+  const [msgResults, setMsgResults] = useState([]);
   const [msgSearching, setMsgSearching] = useState(false);
-  const [ctxMenu, setCtxMenu] = useState(null); // right-click menu { channelId, x, y }
-  const [showArchived, setShowArchived] = useState(false); // archived sidebar section
+  const [ctxMenu, setCtxMenu] = useState(null);
+  const [showArchived, setShowArchived] = useState(false);
   const [showNew, setShowNew] = useState(false);
   const [userQuery, setUserQuery] = useState("");
-  const [people, setPeople] = useState([]); // server-searched/suggested people
+  const [people, setPeople] = useState([]);
   const [peopleLoading, setPeopleLoading] = useState(false);
-  const [followReqs, setFollowReqs] = useState([]); // incoming follow requests
+  const [followReqs, setFollowReqs] = useState([]);
   const [groupName, setGroupName] = useState("");
   const [picked, setPicked] = useState([]);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState("");
   const newModalSearchRef = useRef(null);
   const newModalRef = useRef(null);
-  // keyboard focus stays inside the new-chat dialog while it's open
   useFocusTrap(newModalRef, showNew);
 
-  // autofocus new-chat search when opened + Esc to close dialogs
   useEffect(() => {
     if (showNew) {
       setUserQuery("");
@@ -114,12 +117,18 @@ export default function Sidebar({
         setProfileMenu(false);
       }
     }
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // "/" jumps the cursor into the conversation search (anywhere that isn't
-  // already an editable field) — same convention as every chat app
+  useEffect(() => {
+    function onTheme() {
+      setDark(isDark());
+    }
+    window.addEventListener("hearth:theme", onTheme);
+    return () => window.removeEventListener("hearth:theme", onTheme);
+  }, []);
+
   const searchRef = useRef(null);
   useEffect(() => {
     function onKey(e) {
@@ -132,21 +141,16 @@ export default function Sidebar({
         searchRef.current?.focus();
       }
     }
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // re-render so relative times stay fresh
   const [, setNow] = useState(0);
   useEffect(() => {
     const t = setInterval(() => setNow((x) => x + 1), 30000);
     return () => clearInterval(t);
   }, []);
 
-  // archived conversations live in their own section — everything else
-  // (counts, tabs, unread pill) is computed over the visible ones.
-  // Pending MESSAGE REQUESTS get their own section above the list, so they're
-  // split off here too (an archived request hides away in Archived instead).
   const activeChannels = useMemo(() => channels.filter((c) => !c.archived), [channels]);
   const requestChannels = useMemo(() => activeChannels.filter((c) => c.isRequest), [activeChannels]);
   const conversationChannels = useMemo(() => activeChannels.filter((c) => !c.isRequest), [activeChannels]);
@@ -155,13 +159,9 @@ export default function Sidebar({
   const sumUnread = (list) => list.reduce((n, c) => n + (c.unread ?? 0), 0);
   const counts = useMemo(
     () => ({
-      // tab badges are unread-driven: a segment only shows a number when
-      // it has unread messages. Requests live in their own section and
-      // are excluded here on purpose.
       all: sumUnread(conversationChannels),
       dms: sumUnread(conversationChannels.filter((c) => !c.isGroup)),
       groups: sumUnread(conversationChannels.filter((c) => c.isGroup)),
-      // the header's unread pill counts requests too — they're unread mail
       unread: sumUnread(activeChannels),
     }),
     [activeChannels, conversationChannels]
@@ -183,7 +183,6 @@ export default function Sidebar({
         );
       });
     }
-    // newest first (defensive — App also sorts)
     list.sort(
       (a, b) =>
         new Date(b.lastMessage?.createdAt ?? 0) - new Date(a.lastMessage?.createdAt ?? 0)
@@ -191,9 +190,6 @@ export default function Sidebar({
     return list;
   }, [channels, tab, query, showArchived]);
 
-  // New-conversation people list: server-side handle search (debounced),
-  // defaulting to "People you may know". Visibility, privacy and email
-  // stripping are the server's call — private strangers never appear here.
   useEffect(() => {
     if (!showNew) return;
     let cancelled = false;
@@ -215,7 +211,6 @@ export default function Sidebar({
     };
   }, [showNew, userQuery]);
 
-  // incoming follow requests ride the same modal (their own section on top)
   useEffect(() => {
     if (!showNew) return;
     let cancelled = false;
@@ -241,12 +236,9 @@ export default function Sidebar({
     }
   }
 
-  // remember everyone we've shown, so picked-group chips survive a re-search
   const knownPeopleRef = useRef(new Map());
   for (const u of people) knownPeopleRef.current.set(u.id, u);
 
-  // global message search: the sidebar box searches message bodies across
-  // ALL conversations (debounced, server-side) — not just names/previews
   useEffect(() => {
     const q = query.trim();
     if (q.length < 2) {
@@ -274,7 +266,6 @@ export default function Sidebar({
 
   const channelById = useMemo(() => new Map(channels.map((c) => [c.id, c])), [channels]);
 
-  // close the row context menu on Escape / scroll-away
   useEffect(() => {
     if (!ctxMenu) return;
     function onKey(e) {
@@ -325,116 +316,142 @@ export default function Sidebar({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-shell">
-      {/* one top bar: brand + account + primary actions (was two stacked rows) */}
-      <header className="gradient-header flex h-14 shrink-0 items-center gap-2.5 px-3.5">
-        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-[10px] bg-accent text-white shadow-sm shadow-accent/25 glow-accent">
-          <MessageCircleHeart size={15} strokeWidth={1.9} />
-        </span>
-        <div className="min-w-0 flex-1">
-          <h1 className="block truncate text-[15px] font-bold leading-none tracking-[-0.03em] text-ink">
-            hearth<span className="text-accent-text">.</span>
-          </h1>
-          <p
-            className={`mt-1 flex items-center gap-1.5 text-[10.5px] leading-none ${
-              connected ? "text-muted" : "text-amber-600 dark:text-amber-400"
-            }`}
-          >
-            <span
-              aria-hidden
-              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                connected ? "presence-dot-live bg-ok" : "animate-pulse bg-amber-400"
+    <div className="flex h-full min-h-0 flex-col border-r border-line/70 bg-shell">
+      {/* Top bar: Brand + Profile + Action buttons */}
+      <header className="gradient-header flex h-14 shrink-0 items-center justify-between gap-3 px-4">
+        <div className="flex items-center gap-2.5">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-blue-500 to-blue-700 text-white shadow-md shadow-blue-500/25 glow-accent">
+            <MessageCircleHeart size={18} strokeWidth={2.2} />
+          </span>
+          <div className="min-w-0">
+            <h1 className="flex items-center gap-1 text-[16px] font-extrabold tracking-tight text-ink">
+              hearth<span className="text-blue-500">.</span>
+            </h1>
+            <p
+              className={`flex items-center gap-1.5 text-[10.5px] font-medium leading-none ${
+                connected ? "text-muted" : "text-amber-400"
               }`}
-            />
-            <span className="truncate">{connected ? `@${user?.username}` : "Reconnecting…"}</span>
-          </p>
+            >
+              <span
+                aria-hidden
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  connected ? "presence-dot-live bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.7)]" : "animate-pulse bg-amber-400"
+                }`}
+              />
+              <span className="truncate">{connected ? `@${user?.username}` : "Reconnecting…"}</span>
+            </p>
+          </div>
         </div>
 
-        <div className="relative shrink-0">
-          <button
-            type="button"
-            onClick={() => setProfileMenu((o) => !o)}
-            title="Account menu"
-            aria-label="Open account menu"
-            aria-expanded={profileMenu}
-            className="rounded-full ring-offset-2 ring-offset-shell transition hover:ring-2 hover:ring-accent/30 active:scale-95"
-          >
-            <Avatar user={user} size={30} online={connected} />
-          </button>
-          {profileMenu && (
-            <>
-              <div className="fixed inset-0 z-40" onClick={() => setProfileMenu(false)} aria-hidden />
-              <div className="menu absolute right-0 top-[calc(100%+9px)] z-50 w-60 animate-pop-in">
-                <div className="flex items-center gap-2.5 rounded-xl px-2 py-2">
-                  <Avatar user={user} size={34} online={connected} />
-                  <div className="min-w-0">
-                    <p className="truncate text-[13px] font-semibold text-ink">{user?.username}</p>
-                    <p className="truncate text-[11px] text-muted">{connected ? "Online now" : "Reconnecting…"}</p>
-                  </div>
-                </div>
-                <div className="my-1 h-px bg-line/80" />
-                <button
-                  type="button"
-                  className="menu-item"
-                  onClick={() => {
-                    setProfileMenu(false);
-                    onOpenSettings();
-                  }}
-                >
-                  <Settings size={15} className="text-muted" />
-                  Settings
-                </button>
-                <button
-                  type="button"
-                  className="menu-item text-red-400 hover:bg-red-500/10 hover:text-red-300"
-                  onClick={logout}
-                >
-                  <LogOut size={15} />
-                  Log out
-                </button>
-              </div>
-            </>
+        <div className="flex items-center gap-1.5">
+          {counts.unread > 0 && (
+            <button
+              type="button"
+              onClick={onMarkAllRead}
+              title="Mark all as read"
+              aria-label="Mark all conversations as read"
+              className="icon-btn h-8 w-8 text-muted hover:text-blue-400"
+            >
+              <CheckCheck size={16} />
+            </button>
           )}
-        </div>
 
-        {counts.unread > 0 && (
           <button
             type="button"
-            onClick={onMarkAllRead}
-            title="Mark all as read"
-            aria-label="Mark all conversations as read"
-            className="icon-btn h-8 w-8"
+            onClick={() => setTheme(!isDark())}
+            title={dark ? "Switch to light mode" : "Switch to dark mode"}
+            aria-label="Toggle theme"
+            className="icon-btn h-8 w-8 text-muted hover:text-blue-400 hover:bg-hover"
           >
-            <CheckCheck size={15} />
+            {dark ? <Sun size={16} className="text-amber-400" /> : <Moon size={16} className="text-blue-400" />}
           </button>
-        )}
-        <button
-          type="button"
-          onClick={() => setShowNew(true)}
-          title="New chat (start a DM or group)"
-          aria-label="New chat"
-          className="grid h-8 w-8 shrink-0 place-items-center rounded-[10px] bg-accent text-white shadow-sm shadow-accent/25 transition hover:bg-accent-hover hover:shadow-accent-glow active:scale-95"
-        >
-          <MessageSquarePlus size={16} />
-        </button>
+
+          <button
+            type="button"
+            onClick={() => setShowNew(true)}
+            title="Start new conversation"
+            aria-label="Start new conversation"
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-gradient-to-r from-blue-600 to-blue-700 text-white shadow-md shadow-blue-600/30 transition hover:from-blue-500 hover:to-blue-600 hover:shadow-blue-500/40 hover:scale-105 active:scale-95"
+          >
+            <MessageSquarePlus size={16} strokeWidth={2.2} />
+          </button>
+
+          {/* User Profile avatar toggle */}
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setProfileMenu((o) => !o)}
+              title="Account settings & profile"
+              aria-label="Open account menu"
+              aria-expanded={profileMenu}
+              className="rounded-full ring-offset-2 ring-offset-shell transition hover:ring-2 hover:ring-blue-500 active:scale-95"
+            >
+              <Avatar user={user} size={32} online={connected} ringClass="ring-1 ring-blue-500/30" />
+            </button>
+            {profileMenu && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setProfileMenu(false)} aria-hidden />
+                <div className="menu absolute right-0 top-[calc(100%+10px)] z-50 w-64 animate-pop-in border border-blue-500/20 bg-panel/95 p-1.5 shadow-2xl backdrop-blur-xl">
+                  <div className="flex items-center gap-3 rounded-xl bg-raised/50 p-2.5">
+                    <Avatar user={user} size={36} online={connected} />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[13px] font-bold text-ink">{user?.username}</p>
+                      <p className="truncate text-[11px] text-muted">{connected ? "Connected" : "Reconnecting…"}</p>
+                    </div>
+                  </div>
+                  <div className="my-1.5 h-px bg-line/80" />
+                  <button
+                    type="button"
+                    className="menu-item hover:bg-blue-600/10 hover:text-blue-400"
+                    onClick={() => {
+                      setTheme(!isDark());
+                    }}
+                  >
+                    {dark ? <Sun size={15} className="text-amber-400" /> : <Moon size={15} className="text-blue-400" />}
+                    <span>{dark ? "Switch to Light Mode" : "Switch to Dark Mode"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="menu-item hover:bg-blue-600/10 hover:text-blue-300"
+                    onClick={() => {
+                      setProfileMenu(false);
+                      onOpenSettings();
+                    }}
+                  >
+                    <Settings size={15} className="text-blue-400" />
+                    Preferences & Settings
+                  </button>
+                  <button
+                    type="button"
+                    className="menu-item text-red-400 hover:bg-red-500/10 hover:text-red-300"
+                    onClick={logout}
+                  >
+                    <LogOut size={15} />
+                    Sign out
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
       </header>
 
-      {/* search */}
-      <div className="shrink-0 px-3.5 pb-1 pt-3">
-        <div className="flex h-9 w-full items-center gap-2 rounded-[10px] border border-line/70 bg-raised/50 px-2.5 transition focus-within:border-accent/40 focus-within:bg-panel focus-within:ring-4 focus-within:ring-accent/10">
-          <Search size={14} className="shrink-0 text-muted" />
+      {/* Search Input Bar */}
+      <div className="shrink-0 px-3.5 pt-3 pb-1">
+        <div className="flex h-10 w-full items-center gap-2.5 rounded-xl border border-line/80 bg-raised/60 px-3 transition-all duration-200 focus-within:border-blue-500/60 focus-within:bg-panel focus-within:ring-4 focus-within:ring-blue-500/15 focus-within:shadow-[0_0_20px_-3px_rgba(59,130,246,0.25)]">
+          <Search size={15} className="shrink-0 text-muted" />
           <input
             ref={searchRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search conversations and messages"
+            placeholder="Search chats or messages..."
             aria-label="Search conversations and messages"
-            className="h-full w-full bg-transparent text-[12.5px] text-ink outline-none placeholder:text-muted/70"
+            className="h-full w-full bg-transparent text-[13px] text-ink outline-none placeholder:text-muted/60"
           />
           {!query && (
             <kbd
-              title="Press / to search"
-              className="shrink-0 rounded-md border border-line/80 bg-panel/70 px-1.5 py-px text-[9px] font-semibold text-muted"
+              title="Press / or Ctrl+K to search"
+              className="shrink-0 rounded-md border border-line bg-panel/80 px-1.5 py-0.5 text-[9.5px] font-bold text-muted/80 shadow-xs"
             >
               /
             </kbd>
@@ -452,7 +469,7 @@ export default function Sidebar({
         </div>
       </div>
 
-      {/* IG-style notes row */}
+      {/* Stories / Notes Rail */}
       <NotesRail
         me={user}
         channels={channels}
@@ -462,9 +479,9 @@ export default function Sidebar({
         onOpenNote={onOpenNote}
       />
 
-      {/* segmented conversation filters */}
-      <div className="shrink-0 border-b border-line/60 px-3.5 pb-2.5 pt-1.5" role="tablist" aria-label="Filter conversations">
-        <div className="grid grid-cols-3 gap-1 rounded-[12px] bg-raised/70 p-1">
+      {/* Segmented Filter Tabs */}
+      <div className="shrink-0 border-b border-line/70 px-3.5 pb-2.5 pt-1.5" role="tablist" aria-label="Filter conversations">
+        <div className="grid grid-cols-3 gap-1 rounded-xl border border-line/80 bg-raised/70 p-1">
           {TABS.map(([k, label]) => {
             const on = tab === k;
             const n = counts[k];
@@ -474,17 +491,19 @@ export default function Sidebar({
                 role="tab"
                 aria-selected={on}
                 onClick={() => setTab(k)}
-                className={`flex h-7 items-center justify-center gap-1.5 rounded-[9px] px-2 text-[11px] font-medium transition-all duration-150 ${
+                className={`flex h-7 items-center justify-center gap-1.5 rounded-lg px-2 text-[11.5px] font-semibold transition-all duration-150 ${
                   on
-                    ? "bg-accent-surface text-ink shadow-[inset_0_0_0_1px_rgb(var(--accent)/0.22)] scale-[1.02]"
-                    : "text-muted hover:bg-hover/60 hover:text-ink"
+                    ? "bg-gradient-to-r from-blue-600 to-blue-700 text-white shadow-sm shadow-blue-600/30 scale-[1.02]"
+                    : "text-muted hover:bg-hover hover:text-ink"
                 }`}
               >
                 {label}
                 {n > 0 && (
                   <span
                     title={`${n} unread in ${label.toLowerCase()}`}
-                    className="rounded-full bg-accent px-1.5 py-px text-[9.5px] font-bold tabular-nums text-white"
+                    className={`rounded-full px-1.5 py-0.2 text-[9px] font-extrabold tabular-nums ${
+                      on ? "bg-white text-blue-700" : "bg-blue-600 text-white"
+                    }`}
                   >
                     {n > 99 ? "99+" : n}
                   </span>
@@ -495,11 +514,11 @@ export default function Sidebar({
         </div>
       </div>
 
-      {/* global message search results — click jumps to the message */}
+      {/* Global message search results */}
       {(msgResults.length > 0 || msgSearching) && (
-        <div className="slim-scroll mt-2.5 max-h-[38%] shrink-0 overflow-y-auto px-2" role="list" aria-label="Message results">
-          <p className="px-3 pb-1 pt-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted">
-            Messages{msgSearching ? " · searching…" : ""}
+        <div className="slim-scroll mt-2 max-h-[38%] shrink-0 overflow-y-auto px-2" role="list" aria-label="Message results">
+          <p className="px-3 pb-1.5 pt-1 text-[10px] font-bold uppercase tracking-[0.14em] text-blue-400">
+            Messages{msgSearching ? " · searching…" : ` · ${msgResults.length} found`}
           </p>
           {msgResults.map((m) => {
             const c = channelById.get(m.channelId);
@@ -511,7 +530,7 @@ export default function Sidebar({
                   setQuery("");
                 }}
                 title={`Jump to message in ${c?.name ?? "conversation"}`}
-                className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-hover/60 active:bg-hover"
+                className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-hover/70 active:bg-hover"
               >
                 {c?.isGroup ? (
                   <ChannelAvatar channel={c} size={32} />
@@ -520,13 +539,13 @@ export default function Sidebar({
                 )}
                 <span className="min-w-0 flex-1">
                   <span className="flex items-baseline justify-between gap-2">
-                    <span className="truncate text-[12.5px] font-semibold text-ink">
+                    <span className="truncate text-[12.5px] font-bold text-white">
                       {c?.name ?? "Conversation"}
                     </span>
                     <span className="shrink-0 text-[10px] tabular-nums text-muted">{timeAgo(m.createdAt)}</span>
                   </span>
                   <span className="mt-0.5 block truncate text-[11.5px] text-muted">
-                    <span className="font-medium text-ink/75">{m.sender?.username ?? ""}: </span>
+                    <span className="font-semibold text-ink/80">{m.sender?.username ?? ""}: </span>
                     <Snippet text={m.content} q={query.trim()} />
                   </span>
                 </span>
@@ -536,21 +555,21 @@ export default function Sidebar({
         </div>
       )}
 
-      {/* archived section toggle */}
+      {/* Archived section button */}
       {(archivedCount > 0 || showArchived) && (
         <button
           type="button"
           onClick={() => setShowArchived((s) => !s)}
-          className="mx-2 mt-2 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-muted transition hover:bg-hover/60 hover:text-ink"
+          className="mx-2.5 mt-2 flex items-center gap-2 rounded-xl border border-line/70 bg-panel/60 px-3 py-1.5 text-[11px] font-semibold text-muted transition hover:border-blue-500/30 hover:bg-hover hover:text-ink"
         >
           {showArchived ? (
             <>
-              <ArrowLeft size={13} /> Back to chats
+              <ArrowLeft size={13} className="text-blue-400" /> Back to active chats
             </>
           ) : (
             <>
-              <Archive size={13} /> Archived
-              <span className="rounded-full bg-accent/10 px-1.5 text-[9.5px] font-bold tabular-nums text-accent-text">
+              <Archive size={13} className="text-blue-400" /> Archived Conversations
+              <span className="ml-auto rounded-full bg-blue-600/20 px-2 py-0.5 text-[9.5px] font-bold text-blue-300">
                 {archivedCount}
               </span>
             </>
@@ -558,16 +577,16 @@ export default function Sidebar({
         </button>
       )}
 
-      {/* conversation list */}
-      <div className="slim-scroll min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2.5 pb-3 pt-2" role="list" aria-label="Conversations">
+      {/* Main Conversation List */}
+      <div className="slim-scroll min-h-0 flex-1 space-y-1 overflow-y-auto px-2.5 pb-4 pt-2" role="list" aria-label="Conversations">
         {!showArchived && tab !== "groups" && requestChannels.length > 0 && (
-          <div className="mb-1.5 rounded-[12px] border border-line/80 bg-panel/50 p-1.5">
-            <p className="flex items-center gap-1.5 px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-muted">
-              <span className="grid h-5 w-5 shrink-0 place-items-center rounded-md bg-amber-500/15">
-                <Inbox size={11} className="text-amber-300" />
+          <div className="mb-2 rounded-2xl border border-blue-500/25 bg-blue-950/20 p-2 shadow-sm">
+            <p className="flex items-center gap-2 px-2 py-1 text-[10.5px] font-bold uppercase tracking-[0.12em] text-blue-300">
+              <span className="grid h-5 w-5 shrink-0 place-items-center rounded-lg bg-blue-600/30 text-blue-300">
+                <Inbox size={12} />
               </span>
-              Message requests
-              <span className="ml-auto rounded-full bg-amber-500/15 px-1.5 text-[9.5px] font-bold tabular-nums text-amber-300">
+              Message Requests
+              <span className="ml-auto rounded-full bg-blue-600 px-2 py-0.5 text-[9.5px] font-extrabold text-white">
                 {requestChannels.length}
               </span>
             </p>
@@ -578,36 +597,33 @@ export default function Sidebar({
                   type="button"
                   key={c.id}
                   onClick={() => onSelect(c.id)}
-                  className="mt-0.5 flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition hover:bg-hover/70"
+                  className="mt-1 flex w-full items-center gap-2.5 rounded-xl p-2 text-left transition hover:bg-blue-900/30"
                 >
-                  <Avatar user={c.peer} size={30} />
+                  <Avatar user={c.peer} size={32} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[12px] font-semibold text-ink">{c.name}</span>
-                    <span className="block truncate text-[10.5px] text-muted">
+                    <span className="block truncate text-[12px] font-bold text-white">{c.name}</span>
+                    <span className="block truncate text-[11px] text-muted">
                       {c.lastMessage?.content || "Sent you messages"}
                     </span>
                   </span>
                   {hasUnread && (
-                    <span className="shrink-0 rounded-full bg-amber-500/20 px-1.5 text-[9.5px] font-bold tabular-nums text-amber-300">
+                    <span className="shrink-0 rounded-full bg-blue-600 px-2 py-0.5 text-[9.5px] font-bold text-white">
                       {c.unread > 9 ? "9+" : c.unread}
                     </span>
                   )}
                 </button>
               );
             })}
-            <p className="px-2 pb-0.5 pt-1 text-[9.5px] leading-snug text-muted/80">
-              Open one to accept, decline, or reply — senders see “seen” the moment you open it.
-            </p>
           </div>
         )}
+
         {filtered.map((c, rowIdx) => {
           const active = c.id === activeId;
           const typers = typingByChannel[c.id] ?? [];
           const hasUnread = (c.unread ?? 0) > 0;
           const mine = c.lastMessage?.senderId === user.id;
-          // unsent composer text stashed from a previous visit. Never shown
-          // on the open chat — you can see (and are typing) that text already.
           const draft = active ? "" : getDraft(c.id);
+
           return (
             <button
               type="button"
@@ -618,48 +634,58 @@ export default function Sidebar({
                 setCtxMenu({ channelId: c.id, x: e.clientX, y: e.clientY });
               }}
               aria-current={active ? "true" : undefined}
-              style={rowIdx < 12 ? { animationDelay: `${rowIdx * 25}ms` } : undefined}
-              className={`group relative flex w-full items-center gap-2.5 overflow-hidden rounded-[10px] py-2 pl-2.5 pr-2.5 text-left transition-all duration-150 ${
+              style={rowIdx < 12 ? { animationDelay: `${rowIdx * 20}ms` } : undefined}
+              className={`group relative flex w-full items-center gap-3 overflow-hidden rounded-2xl py-2.5 pl-3 pr-3 text-left transition-all duration-150 ${
                 rowIdx < 12 ? "animate-fade-in" : ""
               } ${
-                active ? "conv-active-gradient shadow-conv-active" : "hover:bg-hover/60 active:bg-hover"
+                active
+                  ? "bg-gradient-to-r from-blue-600/20 via-blue-900/10 to-transparent border border-blue-500/30 shadow-md shadow-blue-950/40"
+                  : "hover:bg-hover/70 hover:border-line active:bg-hover border border-transparent"
               }`}
             >
+              {/* Active neon indicator strip */}
               {active && (
-                <span aria-hidden className="absolute inset-y-1 left-0 w-[3px] rounded-r-full bg-accent shadow-[0_0_8px_rgb(var(--accent)/0.5)]" />
+                <span
+                  aria-hidden
+                  className="absolute inset-y-1.5 left-0 w-1 rounded-r-full bg-blue-500 shadow-[0_0_10px_rgba(59,130,246,0.8)]"
+                />
               )}
+
+              {/* Unread dot */}
               {!active && hasUnread && (
                 <span
                   aria-hidden
-                  className="absolute left-1 top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-full bg-accent shadow-[0_0_0_3px_rgb(var(--accent)/0.14)]"
+                  className="absolute left-1 top-1/2 h-2 w-2 -translate-y-1/2 rounded-full bg-blue-500 shadow-[0_0_8px_rgba(59,130,246,0.8)]"
                 />
               )}
+
               {c.isGroup ? (
-                <ChannelAvatar channel={c} size={36} />
+                <ChannelAvatar channel={c} size={40} />
               ) : (
-                <Avatar user={c.peer ?? { username: c.name }} online={isOnline(c)} size={38} />
+                <Avatar user={c.peer ?? { username: c.name }} online={isOnline(c)} size={40} ringClass={active ? "ring-2 ring-blue-500" : ""} />
               )}
+
               <span className="min-w-0 flex-1">
                 <span className="flex items-baseline justify-between gap-2">
                   <span
-                    className={`truncate text-[12.5px] tracking-tight ${
-                      active || hasUnread ? "font-semibold text-ink" : "font-medium text-ink/85"
+                    className={`truncate text-[13px] tracking-tight ${
+                      active || hasUnread ? "font-bold text-white" : "font-medium text-ink/90"
                     }`}
                   >
                     {c.name}
-                    {c.muted && <VolumeX size={11} className="ml-1 inline-block -mt-0.5 shrink-0 text-muted" aria-label="Muted" />}
+                    {c.muted && <VolumeX size={12} className="ml-1.5 inline-block -mt-0.5 shrink-0 text-muted" aria-label="Muted" />}
                     {c.pins > 0 && (
-                      <Pin size={11} className="ml-1 inline-block -mt-0.5 shrink-0 text-accent-text" aria-label="Has pinned messages" />
+                      <Pin size={11} className="ml-1.5 inline-block -mt-0.5 shrink-0 text-blue-400" aria-label="Has pinned messages" />
                     )}
                   </span>
                   {draft ? (
-                    <span className="shrink-0 text-[9px] font-semibold uppercase tracking-wide text-amber-400">Draft</span>
+                    <span className="shrink-0 text-[9.5px] font-bold uppercase tracking-wider text-amber-400">Draft</span>
                   ) : (
                     c.lastMessage && (
                       <span
                         title={new Date(c.lastMessage.createdAt).toLocaleString()}
-                        className={`shrink-0 text-[10px] tabular-nums ${
-                          hasUnread ? "font-semibold text-accent-text" : "text-muted"
+                        className={`shrink-0 text-[10px] font-medium tabular-nums ${
+                          hasUnread ? "font-bold text-blue-400" : "text-muted"
                         }`}
                       >
                         {listStamp(c.lastMessage.createdAt)}
@@ -667,33 +693,40 @@ export default function Sidebar({
                     )
                   )}
                 </span>
+
                 <span className="mt-0.5 flex items-center justify-between gap-2">
-                  <span className={`flex min-w-0 items-center gap-1 truncate text-[11.5px] ${active ? "text-ink/65" : "text-muted"}`}>
+                  <span className={`flex min-w-0 items-center gap-1.5 truncate text-[11.5px] ${active ? "text-blue-100/90" : "text-muted"}`}>
                     {draft ? (
-                      <span className="flex min-w-0 items-center gap-1 text-amber-400">
-                        <Pencil size={10} className="shrink-0" aria-hidden />
+                      <span className="flex min-w-0 items-center gap-1 text-amber-400 font-medium">
+                        <Pencil size={11} className="shrink-0" aria-hidden />
                         <span className="truncate">{draft.replace(/\s+/g, " ")}</span>
                       </span>
                     ) : typers.length > 0 ? (
-                      <span className="truncate font-medium text-ok">typing…</span>
+                      <span className="truncate font-semibold text-emerald-400 flex items-center gap-1">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-ping" />
+                        typing…
+                      </span>
                     ) : mine && c.lastMessage ? (
                       <>
                         {c.lastMessage.isRead ? (
-                          <CheckCheck size={12} className="shrink-0 text-accent-text/80" aria-label="Read" />
+                          <CheckCheck size={14} className="shrink-0 text-sky-400" aria-label="Read" />
                         ) : (
-                          <Check size={12} className="shrink-0 text-muted" aria-label="Delivered" />
+                          <Check size={14} className="shrink-0 text-muted" aria-label="Delivered" />
                         )}
                         <span className="truncate">{preview(c).replace(/^You:\s*/, "") || "Sent"}</span>
                       </>
                     ) : (
-                      <span className={`truncate ${hasUnread ? "font-medium text-ink/80" : ""}`}>{preview(c)}</span>
+                      <span className={`truncate ${hasUnread ? "font-semibold text-ink" : ""}`}>{preview(c)}</span>
                     )}
                   </span>
+
                   {hasUnread && (
                     <span
-                      title={(c.mentions ?? 0) > 0 ? `${c.mentions} unread message(s) mention you` : `${c.unread} unread`}
-                      className={`grid min-w-[19px] shrink-0 place-items-center rounded-full px-1.5 py-0.5 text-[9.5px] font-bold tabular-nums ${
-                        (c.mentions ?? 0) > 0 ? "bg-amber-500 text-white" : "bg-accent text-white shadow-[0_0_6px_rgb(var(--accent)/0.4)]"
+                      title={(c.mentions ?? 0) > 0 ? `${c.mentions} unread mentions` : `${c.unread} unread`}
+                      className={`grid min-w-[20px] shrink-0 place-items-center rounded-full px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums text-white ${
+                        (c.mentions ?? 0) > 0
+                          ? "bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.5)]"
+                          : "bg-blue-600 shadow-[0_0_10px_rgba(37,99,235,0.6)]"
                       }`}
                     >
                       {(c.mentions ?? 0) > 0 ? `@${c.mentions > 9 ? "9+" : c.mentions}` : c.unread > 99 ? "99+" : c.unread}
@@ -704,26 +737,31 @@ export default function Sidebar({
             </button>
           );
         })}
+
         {filtered.length === 0 && (
-          <div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
-            <span className="grid h-11 w-11 place-items-center rounded-[14px] bg-accent-surface text-accent-text ring-1 ring-accent/15 glow-accent">
-              {query ? <Search size={18} /> : <MessageSquarePlus size={18} />}
+          <div className="flex flex-col items-center gap-2.5 px-6 py-12 text-center">
+            <span className="grid h-12 w-12 place-items-center rounded-2xl border border-blue-500/25 bg-blue-600/10 text-blue-400 shadow-lg glow-accent">
+              {query ? <Search size={20} /> : <MessageSquarePlus size={20} />}
             </span>
-            <p className="mt-0.5 text-[13px] font-semibold text-ink">{query ? "No matches" : "No conversations yet"}</p>
-            <p className="max-w-[220px] text-[11px] leading-relaxed text-muted">
+            <p className="text-[14px] font-bold text-white">{query ? "No results found" : "No active chats yet"}</p>
+            <p className="max-w-[220px] text-[11.5px] leading-relaxed text-muted">
               {query
-                ? `Nothing matches “${query}”. Try a different name or message.`
-                : "Start a direct message or create a group to get talking."}
+                ? `Nothing matches “${query}”. Try another keyword.`
+                : "Start a direct message or create a group room to begin."}
             </p>
             {!query && (
-              <button type="button" onClick={() => setShowNew(true)} className="btn-primary mt-1 px-3.5 py-2 text-[12px]">
-                <Plus size={14} /> New conversation
+              <button
+                type="button"
+                onClick={() => setShowNew(true)}
+                className="btn-primary mt-2 gap-2 px-4 py-2 text-[12px]"
+              >
+                <Plus size={15} /> New conversation
               </button>
             )}
           </div>
         )}
 
-        {/* discovery at the end of the list — not stealing space up top */}
+        {/* Discovery at the bottom */}
         {!showArchived && tab === "all" && !query && (
           <PeopleRail
             meId={user?.id}
@@ -737,55 +775,60 @@ export default function Sidebar({
         )}
       </div>
 
-      {/* new-chat modal */}
+      {/* New Chat Modal */}
       {showNew && (
         <div
-          className="fixed inset-0 z-40 grid animate-fade-in place-items-center bg-black/50 p-4 backdrop-blur-md"
+          className="fixed inset-0 z-50 grid animate-fade-in place-items-center bg-black/70 p-4 backdrop-blur-md"
           onClick={() => setShowNew(false)}
-        role="dialog"
-        aria-modal="true"
-        aria-label="Start a conversation"
-      >
-        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Start a conversation"
+        >
+          <div
             ref={newModalRef}
-            className="frosted-card flex max-h-[86vh] w-full max-w-[420px] flex-col overflow-hidden rounded-[22px] shadow-float animate-pop-in"
+            className="frosted-card flex max-h-[86vh] w-full max-w-[440px] flex-col overflow-hidden rounded-[26px] border border-blue-500/25 shadow-2xl animate-pop-in"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-start justify-between gap-4 border-b border-line/50 px-4 pb-3 pt-3.5">
+            <div className="flex items-center justify-between border-b border-line/70 px-5 py-4">
               <div>
-                <h3 className="text-[14px] font-semibold tracking-tight text-ink">New conversation</h3>
-                <p className="mt-0.5 text-[11px] text-muted">Start a direct message or create a group room.</p>
+                <h3 className="text-[15px] font-bold tracking-tight text-white">New Conversation</h3>
+                <p className="mt-0.5 text-[11px] text-muted">Start a 1-on-1 direct message or create a group room.</p>
               </div>
-              <button type="button" onClick={() => setShowNew(false)} aria-label="Close" className="icon-btn -mr-2 -mt-1 h-8 w-8">
-                <X size={17} />
+              <button
+                type="button"
+                onClick={() => setShowNew(false)}
+                aria-label="Close"
+                className="icon-btn-sm"
+              >
+                <X size={18} />
               </button>
             </div>
 
             <div className="slim-scroll flex-1 overflow-y-auto px-5 py-4">
               {followReqs.length > 0 && (
-                <div className="mb-4 rounded-[12px] border border-accent/20 bg-accent-surface/70 p-2">
-                  <p className="flex items-center gap-1.5 px-1.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-accent-text">
-                    <UserPlus size={12} /> Follow requests
-                    <span className="ml-auto rounded-full bg-accent px-1.5 text-[9.5px] font-bold tabular-nums text-white">
+                <div className="mb-4 rounded-2xl border border-blue-500/25 bg-blue-950/30 p-3">
+                  <p className="flex items-center gap-1.5 pb-2 text-[10.5px] font-bold uppercase tracking-[0.12em] text-blue-300">
+                    <UserPlus size={13} /> Follow Requests
+                    <span className="ml-auto rounded-full bg-blue-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
                       {followReqs.length}
                     </span>
                   </p>
-                  <div className="slim-scroll max-h-40 space-y-1 overflow-y-auto">
+                  <div className="slim-scroll max-h-40 space-y-1.5 overflow-y-auto">
                     {followReqs.map((u) => (
-                      <div key={u.id} className="flex items-center gap-2 rounded-lg bg-shell/50 px-2 py-1.5">
-                        <Avatar user={u} size={27} />
-                        <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-ink">{u.username}</span>
+                      <div key={u.id} className="flex items-center gap-2.5 rounded-xl bg-shell/80 p-2">
+                        <Avatar user={u} size={30} />
+                        <span className="min-w-0 flex-1 truncate text-[12px] font-semibold text-white">{u.username}</span>
                         <button
                           type="button"
                           onClick={() => actFollowReq(u.id, true)}
-                          className="shrink-0 rounded-lg bg-accent px-2.5 py-1 text-[10.5px] font-semibold text-white transition hover:bg-accent-hover active:scale-95"
+                          className="shrink-0 rounded-lg bg-blue-600 px-3 py-1 text-[11px] font-bold text-white transition hover:bg-blue-500 active:scale-95"
                         >
                           Accept
                         </button>
                         <button
                           type="button"
                           onClick={() => actFollowReq(u.id, false)}
-                          className="shrink-0 rounded-lg border border-line px-2.5 py-1 text-[10.5px] font-semibold text-muted transition hover:bg-hover hover:text-ink active:scale-95"
+                          className="shrink-0 rounded-lg border border-line px-2.5 py-1 text-[11px] font-semibold text-muted transition hover:bg-hover hover:text-ink active:scale-95"
                         >
                           Decline
                         </button>
@@ -795,37 +838,31 @@ export default function Sidebar({
                 </div>
               )}
 
-              <div className="flex h-9 items-center gap-2 rounded-[11px] border border-line/70 bg-panel px-2.5 transition focus-within:border-accent/40 focus-within:ring-2 focus-within:ring-accent/15">
-                <Search size={14} className="text-muted" />
+              {/* People Search input */}
+              <div className="flex h-10 items-center gap-2.5 rounded-xl border border-line/80 bg-shell px-3 transition focus-within:border-blue-500 focus-within:ring-4 focus-within:ring-blue-500/15">
+                <Search size={15} className="text-muted" />
                 <input
                   ref={newModalSearchRef}
                   value={userQuery}
                   onChange={(e) => setUserQuery(e.target.value)}
-                  placeholder="Search people by @handle"
-                  className="h-full w-full bg-transparent text-[12.5px] text-ink outline-none placeholder:text-muted/70"
+                  placeholder="Search users by @handle..."
+                  className="h-full w-full bg-transparent text-[13px] text-ink outline-none placeholder:text-muted/60"
                 />
                 {userQuery && (
                   <button type="button" onClick={() => setUserQuery("")} aria-label="Clear search" className="text-muted hover:text-ink">
-                    <X size={13} />
+                    <X size={14} />
                   </button>
                 )}
               </div>
 
+              {/* People Suggestions */}
               <div className="pt-4">
-                <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-muted">
-                  {userQuery.trim() ? `Results · ${people.length}` : `People you may know · ${people.length}`}
+                <p className="text-[10.5px] font-bold uppercase tracking-[0.14em] text-blue-400">
+                  {userQuery.trim() ? `Search Results (${people.length})` : `People You May Know (${people.length})`}
                 </p>
-                <div className="slim-scroll mt-2 max-h-48 space-y-0.5 overflow-y-auto rounded-xl border border-line/70 bg-raised/30 p-1">
+                <div className="slim-scroll mt-2 max-h-48 space-y-1 overflow-y-auto rounded-2xl border border-line/70 bg-raised/30 p-1.5">
                   {people.map((u) => {
                     const online = (presence[u.id]?.status ?? u.status) === "ONLINE";
-                    const subline =
-                      u.theyFollow === "accepted"
-                        ? "Follows you"
-                        : u.theyFollow === "pending"
-                          ? "Sent you a follow request"
-                          : (u.mutuals ?? 0) > 0
-                            ? `${u.mutuals} mutual room${u.mutuals === 1 ? "" : "s"}`
-                            : `@${u.username}`;
                     return (
                       <button
                         type="button"
@@ -834,43 +871,44 @@ export default function Sidebar({
                           await onNewDM(u.id);
                           setShowNew(false);
                         }}
-                        className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition hover:bg-hover"
+                        className="flex w-full items-center gap-2.5 rounded-xl p-2 text-left transition hover:bg-hover"
                       >
-                        <Avatar user={u} online={online} size={32} />
+                        <Avatar user={u} online={online} size={34} />
                         <span className="min-w-0 flex-1">
                           <span className="flex items-center gap-1">
-                            <span className="truncate text-[12px] font-medium text-ink">{u.username}</span>
+                            <span className="truncate text-[12.5px] font-bold text-white">{u.username}</span>
                             {u.isPrivate && <Lock size={10} className="shrink-0 text-muted" />}
                           </span>
-                          <span className="block truncate text-[10px] text-muted">{subline}</span>
+                          <span className="block truncate text-[10.5px] text-muted">@{u.username}</span>
                         </span>
                         <span
-                          className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-medium ${
-                            online ? "bg-ok/10 text-ok" : "bg-ink/[0.045] text-muted"
+                          className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            online ? "bg-emerald-500/15 text-emerald-400" : "bg-white/5 text-muted"
                           }`}
                         >
-                          {online ? "Online" : timeAgo(presence[u.id]?.lastSeen ?? u.lastSeen) || "Offline"}
+                          {online ? "Online" : "Offline"}
                         </span>
                       </button>
                     );
                   })}
                   {people.length === 0 && (
-                    <p className="p-4 text-center text-[11px] text-muted">
+                    <p className="p-4 text-center text-[12px] text-muted">
                       {peopleLoading
-                        ? "Searching…"
+                        ? "Searching network…"
                         : userQuery.trim()
-                          ? `No people match “${userQuery}”.`
+                          ? `No users match “${userQuery}”.`
                           : "No suggestions right now."}
                     </p>
                   )}
                 </div>
               </div>
 
-              <div className="mt-4 border-t border-line/60 pt-4">
-                <p className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-muted">
-                  <Users size={12} /> Group room
+              {/* Group Room Creator */}
+              <div className="mt-5 border-t border-line/70 pt-4">
+                <p className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.14em] text-blue-400">
+                  <Users size={13} /> Create Group Room
                 </p>
-                <div className="mt-2 flex gap-2">
+                <div className="mt-2.5 flex gap-2">
                   <input
                     value={groupName}
                     onChange={(e) => setGroupName(e.target.value)}
@@ -880,7 +918,7 @@ export default function Sidebar({
                         createGroup();
                       }
                     }}
-                    placeholder="Group name, e.g. design-crit"
+                    placeholder="Group name (e.g. project-core)"
                     maxLength={60}
                     className="field min-w-0 flex-1"
                   />
@@ -893,31 +931,33 @@ export default function Sidebar({
                     {creating ? "Creating…" : "Create"}
                   </button>
                 </div>
+
                 {picked.length > 0 && (
-                  <div className="mt-2 flex flex-wrap gap-1.5">
+                  <div className="mt-2.5 flex flex-wrap gap-1.5">
                     {picked.map((id) => {
                       const u = knownPeopleRef.current.get(id);
                       if (!u) return null;
                       return (
                         <span
                           key={id}
-                          className="inline-flex items-center gap-1 rounded-full bg-accent/15 py-1 pl-2.5 pr-1.5 text-[10.5px] font-medium text-accent-text ring-1 ring-accent/20"
+                          className="inline-flex items-center gap-1 rounded-full border border-blue-500/30 bg-blue-600/20 py-1 pl-3 pr-1.5 text-[11px] font-semibold text-blue-300"
                         >
                           {u.username}
                           <button
                             type="button"
                             onClick={() => setPicked((p) => p.filter((x) => x !== id))}
                             aria-label={`Remove ${u.username}`}
-                            className="rounded-full p-0.5 hover:bg-accent/15"
+                            className="rounded-full p-0.5 hover:bg-blue-600/30"
                           >
-                            <X size={11} />
+                            <X size={12} />
                           </button>
                         </span>
                       );
                     })}
                   </div>
                 )}
-                <div className="mt-2 flex flex-wrap gap-1.5">
+
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
                   {people.map((u) => {
                     const on = picked.includes(u.id);
                     return (
@@ -926,34 +966,31 @@ export default function Sidebar({
                         key={u.id}
                         onClick={() => setPicked((p) => (on ? p.filter((x) => x !== u.id) : [...p, u.id]))}
                         aria-pressed={on}
-                        className={`rounded-full border px-2.5 py-1 text-[10.5px] font-medium transition active:scale-95 ${
+                        className={`rounded-full border px-3 py-1 text-[11px] font-medium transition active:scale-95 ${
                           on
-                            ? "border-accent/40 bg-accent/15 text-accent-text"
-                            : "border-line bg-transparent text-muted hover:bg-hover hover:text-ink"
+                            ? "border-blue-500 bg-blue-600/25 text-blue-300 font-semibold"
+                            : "border-line bg-shell/70 text-muted hover:border-blue-500/30 hover:bg-hover hover:text-white"
                         }`}
                       >
-                        {u.username}
+                        +{u.username}
                       </button>
                     );
                   })}
                 </div>
-                {createError && <p className="mt-2 text-[11px] text-red-400">{createError}</p>}
-                <p className="mt-2 text-[10px] leading-relaxed text-muted">
-                  Pick members from the list — search to find more — then create. You can add people later too.
-                </p>
+                {createError && <p className="mt-2 text-[11.5px] text-red-400 font-medium">{createError}</p>}
               </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* conversation row context menu (right-click) */}
+      {/* Context Menu (Right Click on channel row) */}
       {ctxMenu &&
         (() => {
           const c = channelById.get(ctxMenu.channelId);
           if (!c) return null;
           const item =
-            "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[12px] text-ink/85 transition hover:bg-hover hover:text-ink";
+            "flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-[12.5px] font-medium text-ink transition hover:bg-hover hover:text-white";
           return (
             <>
               <div
@@ -966,10 +1003,10 @@ export default function Sidebar({
               />
               <div
                 role="menu"
-                className="menu fixed z-50 w-56 animate-pop-in"
+                className="menu fixed z-50 w-60 animate-pop-in border border-blue-500/20 shadow-2xl"
                 style={{
-                  left: Math.max(8, Math.min(ctxMenu.x, window.innerWidth - 240)),
-                  top: Math.max(8, Math.min(ctxMenu.y, window.innerHeight - 140)),
+                  left: Math.max(8, Math.min(ctxMenu.x, window.innerWidth - 250)),
+                  top: Math.max(8, Math.min(ctxMenu.y, window.innerHeight - 150)),
                 }}
               >
                 {(c.unread ?? 0) > 0 && (
@@ -981,7 +1018,7 @@ export default function Sidebar({
                     }}
                     className={item}
                   >
-                    <CheckCheck size={16} /> Mark as read
+                    <CheckCheck size={16} className="text-blue-400" /> Mark as read
                   </button>
                 )}
                 <button
@@ -1008,14 +1045,14 @@ export default function Sidebar({
                 </button>
                 {!c.isGroup && (
                   <>
-                    <div className="my-1 h-px bg-line/80" />
+                    <div className="my-1.5 h-px bg-line/80" />
                     <button
                       role="menuitem"
                       onClick={() => {
                         onDeleteChannel?.(c.id);
                         setCtxMenu(null);
                       }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[12px] text-red-300 transition hover:bg-red-500/10"
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-[12.5px] font-medium text-red-400 transition hover:bg-red-500/15"
                     >
                       <Trash2 size={16} /> Delete conversation
                     </button>

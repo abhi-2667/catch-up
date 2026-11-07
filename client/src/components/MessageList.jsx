@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Hash, CheckCheck, ArrowDown, ArrowUp } from "lucide-react";
+import { Hash, CheckCheck, ArrowDown, ArrowUp, Sparkles } from "lucide-react";
 import MessageBubble, { TimeAgo } from "./MessageBubble.jsx";
 
 function dateLabel(iso) {
@@ -50,40 +50,37 @@ export default function MessageList({
 }) {
   const bottomRef = useRef(null);
   const scrollRef = useRef(null);
-  const [stuck, setStuck] = useState(false); // user scrolled up
+  const [stuck, setStuck] = useState(false);
   const [farFromBottom, setFarFromBottom] = useState(false);
   const stuckRef = useRef(false);
   stuckRef.current = stuck;
-  // "N new messages" pill — arrivals while scrolled up don't auto-scroll,
-  // so they're counted here and shown on the bottom button
   const [newCount, setNewCount] = useState(0);
-  const prevAppendIdRef = useRef(null); // last message id, for append detection
-  const jumpAtRef = useRef(0); // ignore merges that follow a jump/search scroll
+  const prevAppendIdRef = useRef(null);
+  const jumpAtRef = useRef(0);
+
   useEffect(() => {
     if (highlightId) jumpAtRef.current = Date.now();
   }, [highlightId]);
+
   useEffect(() => {
     const last = messages[messages.length - 1];
     const prevId = prevAppendIdRef.current;
     prevAppendIdRef.current = last?.id ?? null;
-    if (!prevId || !last || last.id === prevId) return; // nothing appended
+    if (!prevId || !last || last.id === prevId) return;
     const idx = messages.findIndex((m) => m.id === prevId);
-    if (idx === -1) return; // list replaced (jump / first load), not an append
-    if (loadingNewer) return; // the user asked for these (forward paging)
-    if (Date.now() - jumpAtRef.current < 600) return; // window merged around a jump
-    // own sends pull the view down (and pending/failed rows are ours) — only
-    // other people's arrivals deserve the pill
+    if (idx === -1) return;
+    if (loadingNewer) return;
+    if (Date.now() - jumpAtRef.current < 600) return;
     const added = messages.slice(idx + 1).filter((m) => m.senderId !== meId).length;
     if (added > 0 && stuckRef.current) setNewCount((c) => c + added);
   }, [messages, loadingNewer, meId]);
+
   const matchSet = new Set(matchIds);
-  const prevFirstIdRef = useRef(null); // detect prepends (older-history pages)
+  const prevFirstIdRef = useRef(null);
   const prevHeightRef = useRef(0);
-  // "↑ N unread" banner — on until the user jumps (or they leave the chat)
   const [bannerOn, setBannerOn] = useState(false);
   useEffect(() => {
     setBannerOn(!!unreadAnchor);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [unreadAnchor?.messageId]);
 
   function onScroll() {
@@ -91,11 +88,8 @@ export default function MessageList({
     const distance = el ? el.scrollHeight - el.scrollTop - el.clientHeight : 0;
     const atBottom = distance < 120;
     setStuck(!atBottom);
-    if (atBottom) setNewCount(0); // seen them — the pill retires
-    // the "latest" pill is for getting back from far away or to unseen mail —
-    // near-bottom reading keeps the last messages unobstructed
+    if (atBottom) setNewCount(0);
     setFarFromBottom(distance > 480);
-    // reached the top of the loaded history → pull the next page
     if (el && el.scrollTop < 60 && hasMoreBefore && !loadingOlder) onLoadOlder?.();
   }
 
@@ -103,8 +97,6 @@ export default function MessageList({
     bottomRef.current?.scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: "end" });
   }
 
-  // land where reading should start: first unread message if we have one,
-  // otherwise the bottom (standard chat behavior)
   function scrollToStart(smooth = false) {
     const a = unreadAnchor?.messageId;
     const el = a ? document.getElementById(`msg-${a}`) : null;
@@ -118,18 +110,14 @@ export default function MessageList({
     setBannerOn(false);
   }
 
-  // channel switch: forget paging bookkeeping and land on the start
-  // (must be declared before the prepend-compensation effect below)
   useEffect(() => {
     prevFirstIdRef.current = null;
     prevHeightRef.current = 0;
     prevAppendIdRef.current = null;
     setNewCount(0);
     scrollToStart(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [channelId]);
 
-  // keep the viewport visually fixed when older messages are prepended
   useEffect(() => {
     const el = scrollRef.current;
     const firstId = messages[0]?.id ?? null;
@@ -142,8 +130,6 @@ export default function MessageList({
     prevHeightRef.current = el?.scrollHeight ?? 0;
   }, [messages]);
 
-  // smart autoscroll: follow live messages only if already near bottom;
-  // always follow our own sends
   const lastIdRef = useRef(null);
   useEffect(() => {
     const last = messages[messages.length - 1];
@@ -156,18 +142,13 @@ export default function MessageList({
   }, [messages, meId]);
 
   useEffect(() => {
-    // fires when the first page lands (and on a cache hit it mirrors the
-    // channel-switch effect above) — prefer the first-unread anchor
     scrollToStart(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages.length === 0]);
 
   useEffect(() => {
     if (typingUsers.length && !stuckRef.current) jumpToBottom(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [typingUsers.join(",")]);
 
-  // jump to the active in-chat search match
   useEffect(() => {
     if (!activeMatchId) return;
     document
@@ -175,7 +156,6 @@ export default function MessageList({
       ?.scrollIntoView({ behavior: "smooth", block: "center" });
   }, [activeMatchId]);
 
-  // scroll to a jump target from a search result (sidebar or in-chat)
   useEffect(() => {
     if (!highlightId) return;
     document
@@ -185,13 +165,13 @@ export default function MessageList({
 
   if (!messages.length) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-        <span className="grid h-10 w-10 place-items-center rounded-[12px] bg-panel text-accent-text/70 ring-1 ring-line/70">
-          <Hash size={18} />
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+        <span className="grid h-12 w-12 place-items-center rounded-2xl border border-blue-500/25 bg-blue-600/10 text-blue-400 shadow-md">
+          <Hash size={22} strokeWidth={2.2} />
         </span>
-        <p className="mt-1 text-[12.5px] font-semibold text-ink">No messages yet</p>
-        <p className="max-w-[260px] text-[11px] leading-relaxed text-muted">
-          Say hello — it appears instantly for everyone here. Markdown and emoji work too.
+        <p className="text-[14px] font-bold text-ink">No messages here yet</p>
+        <p className="max-w-[260px] text-[11.5px] leading-relaxed text-muted">
+          Be the first to say hello. Real-time markdown, code snippets, polls, and media sharing are ready.
         </p>
       </div>
     );
@@ -207,38 +187,38 @@ export default function MessageList({
         ref={scrollRef}
         onScroll={onScroll}
         data-chat-scroll
-        className="slim-scroll h-full overflow-y-auto px-3 py-3 sm:px-5"
+        className="slim-scroll h-full overflow-y-auto px-3.5 py-4 sm:px-6"
       >
-        {/* NO space-y here — every child manages its own spacing so grouped
-            messages sit tighter than new threads and day dividers */}
-        <div className="mx-auto w-full max-w-[800px]">
+        <div className="mx-auto w-full max-w-[820px]">
           {hasMoreBefore && (
-            <div className="flex justify-center pb-2 pt-1">
+            <div className="flex justify-center pb-2.5 pt-1">
               {loadingOlder ? (
-                <span className="flex items-center gap-2 rounded-full bg-panel/80 px-3 py-1 text-[10px] font-medium text-muted ring-1 ring-line/80">
-                  <span className="h-3 w-3 animate-spin rounded-full border-2 border-line border-t-accent" />
-                  Loading earlier messages…
+                <span className="flex items-center gap-2 rounded-full border border-blue-500/30 bg-panel/90 px-3.5 py-1 text-[10.5px] font-semibold text-blue-300">
+                  <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-line border-t-blue-500" />
+                  Loading earlier history…
                 </span>
               ) : (
                 <button
                   type="button"
                   onClick={() => onLoadOlder?.()}
-                  className="rounded-full border border-line/70 bg-panel/70 px-3 py-1 text-[10px] font-medium text-muted transition hover:bg-hover hover:text-ink"
+                  className="rounded-full border border-line/80 bg-panel/80 px-3.5 py-1 text-[11px] font-medium text-muted transition hover:border-blue-500/40 hover:bg-hover hover:text-white"
                 >
                   Load earlier messages
                 </button>
               )}
             </div>
           )}
+
           {bannerOn && unreadAnchor && (
             <button
               type="button"
               onClick={jumpToUnread}
-              className="mb-1.5 flex w-full items-center justify-center gap-1.5 rounded-[11px] border border-accent/20 bg-accent-surface py-1.5 text-[10px] font-bold uppercase tracking-[0.1em] text-accent-text transition hover:border-accent/40"
+              className="mb-2 flex w-full items-center justify-center gap-2 rounded-xl border border-blue-500/30 bg-blue-600/15 py-1.5 text-[10.5px] font-extrabold uppercase tracking-[0.12em] text-blue-300 shadow-sm transition hover:bg-blue-600/25"
             >
-              <ArrowUp size={12} /> {unreadAnchor.count} unread message{unreadAnchor.count === 1 ? "" : "s"}
+              <ArrowUp size={13} /> {unreadAnchor.count} Unread Message{unreadAnchor.count === 1 ? "" : "s"}
             </button>
           )}
+
           {messages.map((m) => {
             const day = new Date(m.createdAt).toDateString();
             const showDivider = day !== lastDate;
@@ -249,34 +229,39 @@ export default function MessageList({
             lastTime = new Date(m.createdAt).getTime();
             const isMatch = matchSet.has(m.id);
             const isActiveMatch = activeMatchId === m.id;
+
             return (
               <div
                 key={m.id}
                 id={`msg-${m.id}`}
-                className={`${grouped ? "mt-0.5" : "mt-2"} first:mt-0 scroll-mt-12 rounded-2xl transition ${
+                className={`${grouped ? "mt-1" : "mt-3"} first:mt-0 scroll-mt-16 rounded-2xl transition-all ${
                   isActiveMatch
-                    ? "ring-2 ring-accent ring-offset-2 ring-offset-app"
+                    ? "ring-2 ring-blue-500 ring-offset-2 ring-offset-app shadow-[0_0_15px_rgba(59,130,246,0.5)]"
                     : isMatch
-                      ? "ring-1 ring-accent/40"
+                      ? "ring-1 ring-blue-500/50"
                       : ""
                 }`}
               >
                 {m.id === unreadAnchor?.messageId && (
-                  <div className="mb-2 flex items-center gap-2.5">
-                    <span className="h-px flex-1 bg-accent/25" />
-                    <span className="text-[9px] font-bold uppercase tracking-[0.12em] text-accent-text">New messages</span>
-                    <span className="h-px flex-1 bg-accent/25" />
+                  <div className="my-3 flex items-center gap-3">
+                    <span className="h-px flex-1 bg-gradient-to-r from-transparent via-blue-500/40 to-transparent" />
+                    <span className="rounded-full border border-blue-500/30 bg-blue-950/70 px-3 py-0.5 text-[9.5px] font-extrabold uppercase tracking-[0.14em] text-blue-300 shadow-sm">
+                      New Messages
+                    </span>
+                    <span className="h-px flex-1 bg-gradient-to-r from-transparent via-blue-500/40 to-transparent" />
                   </div>
                 )}
+
                 {showDivider && (
-                  <div className="mb-2 mt-0.5 flex items-center gap-3">
-                    <span className="h-px flex-1 bg-line/40" />
-                    <span className="rounded-full border border-line/50 bg-panel/40 px-2.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-muted/90">
+                  <div className="my-3 flex items-center gap-3">
+                    <span className="h-px flex-1 bg-line/60" />
+                    <span className="rounded-full border border-line/80 bg-panel/90 px-3 py-0.5 text-[10px] font-bold uppercase tracking-[0.14em] text-blue-300/80 shadow-xs backdrop-blur-md">
                       {dateLabel(m.createdAt)}
                     </span>
-                    <span className="h-px flex-1 bg-line/40" />
+                    <span className="h-px flex-1 bg-line/60" />
                   </div>
                 )}
+
                 <MessageBubble
                   msg={m}
                   mine={m.senderId === meId}
@@ -303,46 +288,50 @@ export default function MessageList({
               </div>
             );
           })}
+
+          {/* Typing indicator bubble */}
           {typingUsers.length > 0 && (
-            <div className="mt-2 flex justify-start animate-fade-in">
-              <div className="flex items-center gap-2 rounded-2xl rounded-bl-md border border-line/60 bg-panel px-3 py-2 shadow-bubble dark:shadow-none">
+            <div className="mt-3 flex justify-start animate-fade-in">
+              <div className="flex items-center gap-2 rounded-2xl rounded-bl-sm border border-line/80 bg-panel/90 px-3.5 py-2 shadow-sm backdrop-blur-md">
                 <span className="flex gap-1">
                   {[0, 1, 2].map((i) => (
                     <span
                       key={i}
-                      className="h-1.5 w-1.5 animate-bounce rounded-full bg-muted/70"
-                      style={{ animationDelay: `${i * 130}ms` }}
+                      className="h-1.5 w-1.5 animate-bounce rounded-full bg-blue-400"
+                      style={{ animationDelay: `${i * 140}ms` }}
                     />
                   ))}
                 </span>
-                <span className="text-[10.5px] text-muted">
+                <span className="text-[11px] font-medium text-blue-300">
                   {typingUsers.length <= 2 ? typingUsers.join(" and ") : `${typingUsers.length} people`} typing…
                 </span>
               </div>
             </div>
           )}
+
           {hasMoreAfter && (
-            <div className="flex justify-center pb-1 pt-1">
+            <div className="flex justify-center pb-1 pt-2">
               {loadingNewer ? (
-                <span className="flex items-center gap-2 rounded-full bg-panel/80 px-3 py-1 text-[10px] font-medium text-muted ring-1 ring-line/80">
-                  <span className="h-3 w-3 animate-spin rounded-full border-2 border-line border-t-accent" />
+                <span className="flex items-center gap-2 rounded-full border border-blue-500/30 bg-panel/90 px-3 py-1 text-[10px] font-semibold text-blue-300">
+                  <span className="h-3 w-3 animate-spin rounded-full border-2 border-line border-t-blue-500" />
                   Loading newer messages…
                 </span>
               ) : (
                 <button
                   type="button"
                   onClick={() => onLoadNewer?.()}
-                  className="rounded-full border border-line/70 bg-panel/70 px-3 py-1 text-[10px] font-medium text-muted transition hover:bg-hover hover:text-ink"
+                  className="rounded-full border border-line/70 bg-panel/70 px-3 py-1 text-[10.5px] font-medium text-muted transition hover:bg-hover hover:text-white"
                 >
                   Load newer messages
                 </button>
               )}
             </div>
           )}
-          <div ref={bottomRef} className="h-1" />
+          <div ref={bottomRef} className="h-2" />
         </div>
       </div>
 
+      {/* Floating scroll to bottom / new messages pill */}
       {stuck && (newCount > 0 || farFromBottom) && (
         <button
           type="button"
@@ -353,19 +342,21 @@ export default function MessageList({
           aria-label={
             newCount > 0 ? `Scroll to ${newCount} new message${newCount === 1 ? "" : "s"}` : "Scroll to latest messages"
           }
-          className={`absolute bottom-3 left-1/2 flex -translate-x-1/2 animate-pop-in items-center gap-1.5 rounded-full py-2 pl-3.5 pr-3 text-[11px] font-medium shadow-float transition ${
+          className={`absolute bottom-3 left-1/2 flex -translate-x-1/2 animate-pop-in items-center gap-2 rounded-full py-2 pl-4 pr-3.5 text-[11.5px] font-bold shadow-2xl transition hover:scale-105 active:scale-95 ${
             newCount > 0
-              ? "bg-accent text-white hover:bg-accent-hover"
-              : "bg-panel text-ink ring-1 ring-line hover:bg-hover"
+              ? "bg-gradient-to-r from-blue-600 to-blue-700 text-white shadow-blue-600/40"
+              : "border border-line/80 bg-panel/95 text-ink shadow-black/80 hover:bg-hover"
           }`}
         >
           {newCount > 0 ? (
             <>
-              {newCount} new message{newCount === 1 ? "" : "s"} <ArrowDown size={13} />
+              <span>{newCount} new message{newCount === 1 ? "" : "s"}</span>
+              <ArrowDown size={14} />
             </>
           ) : (
             <>
-              Latest <ArrowDown size={13} />
+              <span>Latest</span>
+              <ArrowDown size={14} />
             </>
           )}
         </button>
@@ -381,8 +372,8 @@ export function ReadFooter({ messages, meId }) {
   if (!allRead) return null;
   const last = mine[mine.length - 1];
   return (
-    <p className="flex items-center justify-end gap-1 px-5 pb-1.5 text-[10px] text-muted">
-      <CheckCheck size={13} className="text-accent-text/80" /> Seen <TimeAgo iso={last.readAt ?? last.createdAt} />
+    <p className="flex items-center justify-end gap-1 px-6 pb-2 text-[10.5px] font-medium text-muted">
+      <CheckCheck size={14} className="text-sky-400" /> Seen <TimeAgo iso={last.readAt ?? last.createdAt} />
     </p>
   );
 }

@@ -1,14 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { Lock, MessageSquare, Pencil, Plus, Sparkles, UserPlus, Users } from "lucide-react";
+import { Lock, MessageSquare, Pencil, Plus, Sparkles, UserPlus, Users, UserCheck } from "lucide-react";
 import Avatar from "./Avatar.jsx";
 import { activeNote } from "../lib/note.js";
 import { api } from "../api.js";
 
 // Notes row — a compact strip under search. Your own avatar leads with a
 // clear add/edit affordance; friends with active notes follow in small
-// speech bubbles that connect to their avatar. Note text wraps to two
-// lines so the full note stays readable — the rail is capped in height
-// only by the bubble itself, never by clipped text.
+// speech bubbles that connect to their avatar.
 export function NotesRail({ me, channels, presence, onSelect, onNewDM, onOpenNote }) {
   const peers = useMemo(() => {
     const seen = new Map();
@@ -24,37 +22,41 @@ export function NotesRail({ me, channels, presence, onSelect, onNewDM, onOpenNot
   const noted = peers.filter((p) => activeNote(p.user) && p.user.id !== me?.id);
 
   return (
-    <section className="shrink-0 px-2 pb-1 pt-1.5">
-      <div className="mb-1 px-1.5">
-        <h2 className="flex items-center gap-1.5 text-[9.5px] font-semibold uppercase tracking-[0.13em] text-muted">
-          <Sparkles size={10} className="text-accent-text" aria-hidden />
-          Notes
+    <section className="shrink-0 px-3 pb-1.5 pt-2">
+      <div className="mb-1.5 flex items-center justify-between px-1">
+        <h2 className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-blue-400">
+          <Sparkles size={11} className="text-blue-400" aria-hidden />
+          Daily Notes
         </h2>
+        {mine && (
+          <span className="text-[9.5px] font-medium text-muted">Shared</span>
+        )}
       </div>
 
-      <div className="notes-scroll flex snap-x scroll-px-1 items-end gap-1 overflow-x-auto overscroll-x-contain px-1">
+      <div className="notes-scroll flex snap-x scroll-px-1 items-end gap-2 overflow-x-auto overscroll-x-contain px-0.5 pb-1">
+        {/* My note creator / editor */}
         <button
           type="button"
           onClick={onOpenNote}
-          title={mine ? "Edit your note" : "Leave a note"}
-          className="group flex w-[92px] shrink-0 snap-start flex-col items-center gap-1"
+          title={mine ? "Edit your note" : "Share a note"}
+          className="group flex w-[88px] shrink-0 snap-start flex-col items-center gap-1.5 transition-all"
         >
           <span
-            className={`relative flex min-h-[38px] w-[86px] items-center justify-center rounded-[13px] px-2 py-1 text-center text-[10.5px] font-medium leading-[1.3] tracking-tight transition ${
+            className={`relative flex min-h-[38px] w-[84px] items-center justify-center rounded-2xl px-2.5 py-1 text-center text-[10.5px] font-semibold leading-tight tracking-tight transition-all duration-200 ${
               mine
-                ? "bg-accent-surface text-ink ring-1 ring-accent/25"
-                : "border border-dashed border-line/80 text-muted group-hover:border-accent/40 group-hover:bg-accent/10 group-hover:text-accent-text"
+                ? "border border-blue-500/40 bg-blue-500/15 text-ink shadow-sm shadow-blue-500/20 group-hover:border-blue-400"
+                : "border border-dashed border-line/90 bg-raised/30 text-muted group-hover:border-blue-500/50 group-hover:bg-blue-600/10 group-hover:text-blue-500"
             }`}
           >
             <span className="line-clamp-2 w-full break-words">
-              {mine ? [mine.emoji, mine.text].filter(Boolean).join(" ") : "Add a note"}
+              {mine ? [mine.emoji, mine.text].filter(Boolean).join(" ") : "+ Add note"}
             </span>
             <span
               aria-hidden
               className={`absolute -bottom-[3px] left-1/2 h-[7px] w-[7px] -translate-x-1/2 rotate-45 rounded-[2px] ${
                 mine
-                  ? "bg-accent-surface"
-                  : "bg-shell group-hover:bg-accent/10"
+                  ? "bg-raised border-r border-b border-blue-500/40"
+                  : "bg-raised/80 group-hover:bg-blue-600/20"
               }`}
             />
           </span>
@@ -62,18 +64,21 @@ export function NotesRail({ me, channels, presence, onSelect, onNewDM, onOpenNot
             <Avatar
               user={me}
               size={42}
-              ringClass={mine ? "ring-2 ring-accent/30 ring-offset-2 ring-offset-shell" : ""}
+              ringClass={mine ? "ring-2 ring-blue-500 ring-offset-2 ring-offset-shell" : "ring-1 ring-line"}
             />
             <span
               aria-hidden
-              className="absolute -bottom-0.5 -right-0.5 grid h-[18px] w-[18px] place-items-center rounded-full border-2 border-shell bg-accent text-white shadow-sm"
+              className="absolute -bottom-0.5 -right-0.5 grid h-[18px] w-[18px] place-items-center rounded-full border-2 border-shell bg-gradient-to-r from-blue-600 to-blue-700 text-white shadow-sm"
             >
-              {mine ? <Pencil size={9} /> : <Plus size={11} />}
+              {mine ? <Pencil size={9} /> : <Plus size={11} strokeWidth={2.5} />}
             </span>
           </span>
-          <span className="w-[92px] truncate text-center text-[9.5px] font-semibold leading-none text-ink/75">Your note</span>
+          <span className="w-[88px] truncate text-center text-[10px] font-semibold text-ink/80 group-hover:text-ink">
+            Your note
+          </span>
         </button>
 
+        {/* Noted friends */}
         {noted.map(({ user, channelId }) => {
           const n = activeNote(user);
           const online = (presence[user.id]?.status ?? user.status) === "ONLINE";
@@ -84,17 +89,19 @@ export function NotesRail({ me, channels, presence, onSelect, onNewDM, onOpenNot
               key={user.id}
               onClick={() => (channelId ? onSelect(channelId) : onNewDM?.(user.id))}
               title={`${user.username} — ${text}`}
-              className="group flex w-[78px] shrink-0 snap-start flex-col items-center gap-1"
+              className="group flex w-[82px] shrink-0 snap-start flex-col items-center gap-1.5 transition-all"
             >
-              <span className="relative flex min-h-[30px] w-[74px] items-center justify-center rounded-[13px] bg-panel px-2 py-1 text-center text-[10.5px] font-medium leading-[1.3] tracking-tight text-ink/90 ring-1 ring-line/80 transition group-hover:bg-hover group-hover:ring-line">
-                <span className="line-clamp-3 w-full break-words">{text}</span>
+              <span className="relative flex min-h-[34px] w-[78px] items-center justify-center rounded-2xl border border-line/80 bg-panel px-2.5 py-1 text-center text-[10.5px] font-medium leading-tight tracking-tight text-ink/90 shadow-sm transition-all duration-200 group-hover:border-blue-500/40 group-hover:bg-hover group-hover:text-ink">
+                <span className="line-clamp-2 w-full break-words">{text}</span>
                 <span
                   aria-hidden
-                  className="absolute -bottom-[3px] left-1/2 h-[7px] w-[7px] -translate-x-1/2 rotate-45 rounded-[2px] bg-panel group-hover:bg-hover"
+                  className="absolute -bottom-[3px] left-1/2 h-[7px] w-[7px] -translate-x-1/2 rotate-45 rounded-[2px] bg-panel border-r border-b border-line/80 group-hover:bg-hover group-hover:border-blue-500/40"
                 />
               </span>
-              <Avatar user={user} online={online} size={36} />
-              <span className="w-[78px] truncate text-center text-[9.5px] font-semibold leading-none text-ink/70">{user.username}</span>
+              <Avatar user={user} online={online} size={38} ringClass="ring-1 ring-blue-500/20" />
+              <span className="w-[82px] truncate text-center text-[10px] font-semibold text-ink/75 group-hover:text-white">
+                {user.username}
+              </span>
             </button>
           );
         })}
@@ -103,8 +110,7 @@ export function NotesRail({ me, channels, presence, onSelect, onNewDM, onOpenNot
   );
 }
 
-// "People you may know" discovery rail — suggestions stay tucked at the end
-// of the conversation list instead of occupying prime sidebar real estate.
+// "People you may know" discovery rail
 export function PeopleRail({ meId, onNewDM, onOpenProfile, refreshKey }) {
   const [people, setPeople] = useState([]);
   const [busy, setBusy] = useState({});
@@ -137,11 +143,14 @@ export function PeopleRail({ meId, onNewDM, onOpenProfile, refreshKey }) {
   if (list.length === 0) return null;
 
   return (
-    <div className="mt-2 border-t border-line/60 pt-2">
-      <p className="mb-2 flex items-center gap-1.5 px-2 text-[9.5px] font-semibold uppercase tracking-[0.13em] text-muted">
-        <Users size={11} /> People you may know
-      </p>
-      <div className="slim-scroll -mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1">
+    <div className="mt-3 border-t border-line/70 pt-3">
+      <div className="mb-2.5 flex items-center justify-between px-1">
+        <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-blue-400">
+          <Users size={12} className="text-blue-400" /> Discover People
+        </p>
+        <span className="text-[9.5px] text-muted">Suggestions</span>
+      </div>
+      <div className="slim-scroll -mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
         {list.map((u) => {
           const online = u.status === "ONLINE";
           const rel =
@@ -151,38 +160,41 @@ export function PeopleRail({ meId, onNewDM, onOpenProfile, refreshKey }) {
                 ? `${u.mutuals} mutual`
                 : `@${u.username}`;
           return (
-            <div key={u.id} className="flex w-[88px] shrink-0 flex-col items-center gap-1 rounded-[12px] bg-panel/60 p-2 ring-1 ring-line/60">
+            <div
+              key={u.id}
+              className="flex w-[100px] shrink-0 flex-col items-center gap-1.5 rounded-2xl border border-line/70 bg-panel/70 p-2.5 shadow-sm transition hover:border-blue-500/30 hover:bg-panel"
+            >
               <button
                 type="button"
                 onClick={() => onOpenProfile?.(u)}
                 title={`View ${u.username}'s profile`}
-                className="relative rounded-full transition hover:opacity-90 active:scale-95"
+                className="relative rounded-full transition hover:scale-105 active:scale-95"
               >
-                <Avatar user={u} online={online} size={42} />
+                <Avatar user={u} online={online} size={44} ringClass="ring-1 ring-blue-500/20" />
               </button>
-              <span className="flex w-full items-center justify-center gap-0.5">
-                <span className="truncate text-[10px] font-semibold text-ink/85">{u.username}</span>
-                {u.isPrivate && <Lock size={8} className="shrink-0 text-muted" />}
+              <span className="flex w-full items-center justify-center gap-1">
+                <span className="truncate text-[11px] font-bold text-ink">{u.username}</span>
+                {u.isPrivate && <Lock size={9} className="shrink-0 text-muted" />}
               </span>
-              <span className="w-full truncate text-center text-[9px] text-muted">{rel}</span>
-              <div className="mt-0.5 flex w-full gap-1">
+              <span className="w-full truncate text-center text-[9.5px] font-medium text-muted">{rel}</span>
+              <div className="mt-1 flex w-full gap-1">
                 <button
                   type="button"
                   onClick={() => follow(u)}
                   disabled={busy[u.id]}
                   title={u.isPrivate ? "Request to follow" : "Follow"}
-                  className="flex flex-1 items-center justify-center gap-1 rounded-md bg-accent px-1.5 py-1 text-[9.5px] font-semibold text-white transition hover:bg-accent-hover active:scale-95 disabled:opacity-60"
+                  className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-blue-600 px-2 py-1 text-[10px] font-bold text-white shadow-sm shadow-blue-600/30 transition hover:bg-blue-500 active:scale-95 disabled:opacity-50"
                 >
-                  <UserPlus size={9} />
-                  {u.isPrivate ? "Request" : "Follow"}
+                  <UserPlus size={10} />
+                  {u.isPrivate ? "Req" : "Follow"}
                 </button>
                 <button
                   type="button"
                   onClick={() => onNewDM?.(u.id)}
                   title={`Message ${u.username}`}
-                  className="grid h-[21px] w-[21px] shrink-0 place-items-center rounded-md border border-line bg-shell/60 text-muted transition hover:bg-hover hover:text-ink active:scale-95"
+                  className="grid h-[23px] w-[23px] shrink-0 place-items-center rounded-lg border border-line/80 bg-shell text-muted transition hover:border-blue-500/30 hover:bg-hover hover:text-ink active:scale-95"
                 >
-                  <MessageSquare size={10} />
+                  <MessageSquare size={11} />
                 </button>
               </div>
             </div>

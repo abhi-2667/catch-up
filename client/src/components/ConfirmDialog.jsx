@@ -1,9 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { TriangleAlert } from "lucide-react";
 
-// Renders the one open confirmation dialog (fed by confirmDialog() in
-// lib/confirm.js). Focus starts on the confirm button, Tab cycles inside the
-// dialog, Esc / backdrop click decline, and confirm resolves the awaiting call.
 export default function ConfirmDialog() {
   const [item, setItem] = useState(null);
   const resolveRef = useRef(null);
@@ -17,7 +14,6 @@ export default function ConfirmDialog() {
     r?.(v);
   }
 
-  // superseded → decline the old dialog so no await hangs
   useEffect(() => {
     function onAsk(e) {
       const r = resolveRef.current;
@@ -29,7 +25,6 @@ export default function ConfirmDialog() {
     window.addEventListener("hearth:confirm", onAsk);
     return () => {
       window.removeEventListener("hearth:confirm", onAsk);
-      // unmounted with a dialog open → decline it
       const r = resolveRef.current;
       resolveRef.current = null;
       r?.(false);
@@ -55,7 +50,6 @@ export default function ConfirmDialog() {
     return () => window.removeEventListener("keydown", onKey);
   }, [item]);
 
-  // stable so the keydown effect above never reads a stale callback
   const answerRef = useRef(answer);
   answerRef.current = answer;
 
@@ -63,7 +57,7 @@ export default function ConfirmDialog() {
 
   return (
     <div
-      className="fixed inset-0 z-[110] grid animate-fade-in place-items-center bg-black/70 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[110] grid animate-fade-in place-items-center bg-black/75 p-4 backdrop-blur-md"
       onClick={() => answer(false)}
     >
       <div
@@ -72,40 +66,46 @@ export default function ConfirmDialog() {
         aria-modal="true"
         aria-labelledby="confirm-title"
         aria-describedby="confirm-message"
-        className="w-full max-w-[360px] rounded-[18px] border border-line bg-shell p-5 shadow-float animate-pop-in"
+        className="frosted-card w-full max-w-[380px] rounded-[24px] border border-blue-500/25 p-6 shadow-2xl animate-pop-in"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start gap-3">
+        <div className="flex items-start gap-3.5">
           <span
-            className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl ${
+            className={`grid h-10 w-10 shrink-0 place-items-center rounded-2xl ${
               item.danger
-                ? "bg-red-500/10 text-red-400 ring-1 ring-red-500/20"
-                : "bg-accent/10 text-accent-text ring-1 ring-accent/20"
+                ? "bg-red-500/15 text-red-400 border border-red-500/30"
+                : "bg-blue-600/15 text-blue-400 border border-blue-500/30 glow-accent"
             }`}
           >
-            <TriangleAlert size={17} />
+            <TriangleAlert size={19} />
           </span>
           <div className="min-w-0 flex-1">
-            <h3 id="confirm-title" className="text-[13.5px] font-semibold tracking-tight text-ink">
+            <h3 id="confirm-title" className="text-[14.5px] font-bold tracking-tight text-ink">
               {item.title}
             </h3>
             {item.message && (
-              <p id="confirm-message" className="mt-1 text-[12px] leading-relaxed text-muted">
+              <p id="confirm-message" className="mt-1.5 text-[12px] leading-relaxed text-muted">
                 {item.message}
               </p>
             )}
           </div>
         </div>
-        <div className="mt-4 flex justify-end gap-2">
-          <button type="button" onClick={() => answer(false)} className="btn-ghost px-3.5 py-2 text-[12px]">
+        <div className="mt-5 flex justify-end gap-2.5">
+          <button
+            type="button"
+            onClick={() => answer(false)}
+            className="btn-ghost px-4 py-2 text-[12px] font-semibold"
+          >
             {item.cancelLabel}
           </button>
           <button
             ref={confirmBtnRef}
             type="button"
             onClick={() => answer(true)}
-            className={`inline-flex min-h-10 items-center justify-center rounded-xl px-3.5 py-2 text-[13px] font-semibold text-white shadow-sm transition active:scale-[0.98] ${
-              item.danger ? "bg-red-500 hover:bg-red-600" : "bg-accent hover:bg-accent-hover"
+            className={`inline-flex min-h-10 items-center justify-center rounded-xl px-4 py-2 text-[12.5px] font-bold text-white shadow-md transition active:scale-[0.98] ${
+              item.danger
+                ? "bg-red-600 hover:bg-red-500 shadow-red-600/30"
+                : "btn-primary"
             }`}
           >
             {item.confirmLabel}

@@ -112,7 +112,7 @@ function Highlight({ text, tokens }) {
 }
 
 const kbdClass =
-  "rounded border border-line bg-raised px-1.5 py-0.5 text-[9px] font-semibold text-muted";
+  "rounded-md border border-line/80 bg-raised/80 px-1.5 py-0.5 text-[9.5px] font-bold text-muted shadow-xs";
 
 // Cmd/Ctrl+K palette: jump to a recent/open chat, find a person, search
 // message text, run commands. Fully keyboard-driven — ↑↓ + Enter + Esc.
@@ -453,22 +453,22 @@ export default function CommandPalette({
     >
       <div
         ref={dialogRef}
-        className="w-full max-w-lg overflow-hidden rounded-2xl border border-line bg-shell shadow-float animate-pop-in"
+        className="frosted-card w-full max-w-lg overflow-hidden rounded-[26px] border border-blue-500/30 bg-shell/95 shadow-2xl animate-pop-in backdrop-blur-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* input */}
-        <div className="flex items-center gap-2.5 border-b border-line/70 px-4">
-          <Search size={17} className="shrink-0 text-muted" />
+        <div className="flex items-center gap-3 border-b border-line/70 px-4.5 py-1">
+          <Search size={18} className="shrink-0 text-blue-400" />
           <input
             ref={inputRef}
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={onKey}
-            placeholder="Jump to a chat, find a person, search messages…"
+            placeholder="Type a command, jump to a chat, or search messages…"
             aria-label="Command palette input"
             aria-controls="cp-results"
             aria-activedescendant={items[idx] ? `cp-opt-${idx}` : undefined}
-            className="w-full bg-transparent py-3.5 text-[13px] text-ink outline-none placeholder:text-muted/70"
+            className="w-full bg-transparent py-3.5 text-[13.5px] text-ink outline-none placeholder:text-muted/60"
           />
           <kbd className={kbdClass + " hidden shrink-0 sm:block"}>esc</kbd>
         </div>

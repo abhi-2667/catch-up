@@ -3,11 +3,10 @@ import { CheckCircle2, AlertCircle, Info, X } from "lucide-react";
 
 let seq = 0;
 
-// tone → visual variant; the map keeps classes static so Tailwind can see them
 const TONES = {
-  success: { icon: CheckCircle2, cls: "text-ok" },
-  error: { icon: AlertCircle, cls: "text-red-400" },
-  info: { icon: Info, cls: "text-accent-text" },
+  success: { icon: CheckCircle2, cls: "text-emerald-400 border-emerald-500/30 bg-emerald-950/20" },
+  error: { icon: AlertCircle, cls: "text-red-400 border-red-500/30 bg-red-950/20" },
+  info: { icon: Info, cls: "text-blue-400 border-blue-500/30 bg-blue-950/20" },
 };
 
 export default function Toaster() {
@@ -26,8 +25,7 @@ export default function Toaster() {
       if (!message) return;
       const id = ++seq;
       const kindSafe = kind === "success" || kind === "error" ? kind : "info";
-      // errors deserve reading time; acknowledgements stay brief
-      const ttl = kindSafe === "error" ? 6000 : 2600;
+      const ttl = kindSafe === "error" ? 6000 : 2800;
       timersRef.current[id] = setTimeout(() => dismiss(id), ttl);
       setItems((prev) => [...prev.slice(-2), { id, message, kind: kindSafe }]);
     }
@@ -37,7 +35,6 @@ export default function Toaster() {
       for (const t of Object.values(timersRef.current)) clearTimeout(t);
       timersRef.current = {};
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   if (!items.length) return null;
@@ -48,19 +45,18 @@ export default function Toaster() {
         return (
           <div
             key={t.id}
-            // errors interrupt; the rest are passive status
             {...(t.kind === "error" ? { role: "alert" } : { role: "status" })}
             onClick={t.kind === "error" ? () => dismiss(t.id) : undefined}
             title={t.kind === "error" ? "Click to dismiss" : undefined}
-            className={`pointer-events-auto flex items-start gap-2 rounded-xl border border-line bg-panel/95 py-2 pl-3 ${
-              t.kind === "error" ? "cursor-pointer pr-2" : "pr-3.5"
-            } text-[11.5px] font-medium text-ink shadow-float backdrop-blur animate-pop-in`}
+            className={`pointer-events-auto flex items-center gap-2.5 rounded-2xl border border-blue-500/25 bg-panel/95 py-2.5 pl-3.5 ${
+              t.kind === "error" ? "cursor-pointer pr-2.5" : "pr-4"
+            } text-[12px] font-semibold text-white shadow-2xl backdrop-blur-xl animate-pop-in`}
           >
-            <Icon size={14} className={`mt-px shrink-0 ${tone}`} aria-hidden />
+            <Icon size={16} className={`shrink-0 ${tone.split(" ")[0]}`} aria-hidden />
             <span
               className={
                 t.kind === "error"
-                  ? "max-w-[70vw] break-words sm:max-w-[420px]" // errors are long — show them whole
+                  ? "max-w-[70vw] break-words sm:max-w-[420px]"
                   : "max-w-[70vw] truncate"
               }
             >
@@ -74,9 +70,9 @@ export default function Toaster() {
                   dismiss(t.id);
                 }}
                 aria-label="Dismiss notification"
-                className="mt-px grid h-5 w-5 shrink-0 place-items-center rounded-md text-muted transition hover:bg-hover hover:text-ink"
+                className="grid h-5 w-5 shrink-0 place-items-center rounded-md text-muted transition hover:bg-hover hover:text-white"
               >
-                <X size={12} />
+                <X size={13} />
               </button>
             )}
           </div>

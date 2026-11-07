@@ -11,9 +11,6 @@ export function initialsOf(name) {
     .toUpperCase();
 }
 
-// Stable hue per username — keeps avatars distinct without turning the
-// sidebar into a wall of saturated circles. Tones live in index.css so they
-// can adapt to the active theme.
 function toneFor(name) {
   const s = (name || "?").toLowerCase();
   let h = 0;
@@ -26,7 +23,7 @@ export default function Avatar({ user, online, size = 40, ringClass = "" }) {
   const dim = { width: size, height: size, minWidth: size, minHeight: size };
   return (
     <span
-      className={`relative inline-flex aspect-square flex-none items-center justify-center overflow-visible rounded-full ${ringClass}`}
+      className={`relative inline-flex aspect-square flex-none items-center justify-center overflow-visible rounded-full transition-transform duration-150 ${ringClass}`}
       style={dim}
     >
       {user?.avatarUrl ? (
@@ -35,14 +32,14 @@ export default function Avatar({ user, online, size = 40, ringClass = "" }) {
           alt={name}
           loading="lazy"
           draggable={false}
-          className="aspect-square h-full w-full rounded-full object-cover ring-1 ring-black/20 dark:ring-white/10"
+          className="aspect-square h-full w-full rounded-full object-cover ring-1 ring-black/40 dark:ring-blue-500/20 shadow-sm"
         />
       ) : (
         <span
-          className={`avatar-tone-${toneFor(name)} grid aspect-square h-full w-full select-none place-items-center rounded-full ring-1 ring-black/5 dark:ring-white/[0.06]`}
+          className={`avatar-tone-${toneFor(name)} grid aspect-square h-full w-full select-none place-items-center rounded-full ring-1 ring-black/10 dark:ring-blue-500/20 shadow-sm`}
           style={{
-            fontSize: Math.max(10, size * 0.34),
-            fontWeight: 650,
+            fontSize: Math.max(10, size * 0.36),
+            fontWeight: 700,
             letterSpacing: "-0.01em",
             lineHeight: 1,
           }}
@@ -53,10 +50,12 @@ export default function Avatar({ user, online, size = 40, ringClass = "" }) {
       )}
       {online !== undefined && (
         <span
-          className={`absolute -bottom-0.5 -right-0.5 rounded-full border-2 border-shell transition-colors ${
-            online ? "bg-ok" : "bg-muted/60"
+          className={`absolute -bottom-0.5 -right-0.5 rounded-full border-2 border-shell transition-all duration-300 ${
+            online
+              ? "bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.7)] presence-dot-live"
+              : "bg-muted/40"
           }`}
-          style={{ width: Math.max(9, size * 0.28), height: Math.max(9, size * 0.28) }}
+          style={{ width: Math.max(10, size * 0.28), height: Math.max(10, size * 0.28) }}
           title={online ? "Online" : "Offline"}
         />
       )}

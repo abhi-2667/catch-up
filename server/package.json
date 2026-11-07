@@ -9,6 +9,7 @@
     "start": "node src/index.js",
     "test": "node --test",
     "lint": "eslint src test",
+    "prisma:generate": "prisma generate",
     "prisma:push": "prisma db push",
     "prisma:studio": "prisma studio"
   },
