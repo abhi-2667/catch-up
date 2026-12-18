@@ -292,11 +292,24 @@ const pushEndpoint = z
   .trim()
   .max(2048, "Endpoint is too long.")
   .url("Invalid subscription endpoint.")
-  // only real push services — never `javascript:` / `file:` / other schemes
   .refine((v) => /^https?:\/\//i.test(v), "Invalid subscription endpoint.");
 
+// Browser clients supply the endpoint, so HTTPS alone does not prevent the
+// server from making requests to arbitrary hosts or private services.
+export function isTrustedPushEndpoint(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.username || url.password || url.port || url.hash) return false;
+    const host = url.hostname;
+    return ["fcm.googleapis.com", "updates.push.services.mozilla.com", "push.services.mozilla.com"].includes(host)
+      || host.endsWith(".push.apple.com") || host.endsWith(".notify.windows.com");
+  } catch {
+    return false;
+  }
+}
+
 const pushSubscription = z.object({
-  endpoint: pushEndpoint,
+  endpoint: pushEndpoint.refine(isTrustedPushEndpoint, "Unsupported browser push service."),
   keys: z.object({
     p256dh: trimmed(200, "Invalid subscription.").min(1, "Invalid subscription."),
     auth: trimmed(200, "Invalid subscription.").min(1, "Invalid subscription."),

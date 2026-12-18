@@ -127,10 +127,10 @@ test("reaction/socket payloads: emoji trimmed and clipped, channel required", ()
   });
 });
 
-test("push: subscription endpoints must be URLs, unsubscribe needs one target", () => {
+test("push: subscriptions require trusted HTTPS providers, unsubscribe needs one target", () => {
   const sub = {
     subscription: {
-      endpoint: "https://push.example/test",
+      endpoint: "https://fcm.googleapis.com/fcm/send/test",
       keys: { p256dh: "key", auth: "auth" },
       extra: "dropped",
     },
@@ -141,6 +141,23 @@ test("push: subscription endpoints must be URLs, unsubscribe needs one target", 
     () => pushSubscribeBody.parse({ subscription: { endpoint: "not-a-url", keys: { p256dh: "k", auth: "a" } } }),
     /Invalid subscription endpoint/
   );
+  for (const endpoint of [
+    "http://fcm.googleapis.com/fcm/send/test",
+    "https://127.0.0.1/internal",
+    "https://169.254.169.254/metadata",
+    "https://fcm.googleapis.com.evil.example/test",
+    "https://fcm.googleapis.com:8443/test",
+    "https://user@fcm.googleapis.com/test",
+  ]) {
+    assert.throws(() => pushSubscribeBody.parse({ subscription: { ...sub.subscription, endpoint } }), /Unsupported browser push service/);
+  }
+  for (const endpoint of [
+    "https://updates.push.services.mozilla.com/wpush/v2/test",
+    "https://web.push.apple.com/test",
+    "https://dm3p.notify.windows.com/?token=test",
+  ]) {
+    assert.equal(pushSubscribeBody.parse({ subscription: { ...sub.subscription, endpoint } }).subscription.endpoint, endpoint);
+  }
   assert.throws(
     () =>
       pushSubscribeBody.parse({

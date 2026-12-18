@@ -1,6 +1,7 @@
 import webpush from "web-push";
 import { prisma } from "./prisma.js";
 import { getOnlineUserIds } from "./fanout.js";
+import { isTrustedPushEndpoint } from "./validation.js";
 
 // Web push for offline members. VAPID keys live in server/.env
 // (npx web-push generate-vapid-keys). Without them the whole subsystem
@@ -33,6 +34,10 @@ export async function sendFollowUpReminder(ownerId, noteId) {
   if (!configured) return;
   const subscriptions = await prisma.pushSubscription.findMany({ where: { userId: ownerId } });
   const outcomes = await Promise.allSettled(subscriptions.map(async ({ endpoint, p256dh, auth }) => {
+    if (!isTrustedPushEndpoint(endpoint)) {
+      await removeSubscription(ownerId, endpoint);
+      return;
+    }
     try {
       await webpush.sendNotification({ endpoint, keys: { p256dh, auth } }, JSON.stringify({
         title: "Catch Up reminder",
@@ -54,7 +59,7 @@ export async function sendFollowUpReminder(ownerId, noteId) {
 // One row per browser endpoint (re-subscribing overwrites the keys).
 export async function saveSubscription(userId, subscription) {
   const { endpoint, keys } = subscription ?? {};
-  if (!endpoint || !keys?.p256dh || !keys?.auth) throw new Error("Invalid subscription.");
+  if (!isTrustedPushEndpoint(endpoint) || !keys?.p256dh || !keys?.auth) throw new Error("Invalid subscription.");
   await prisma.pushSubscription.upsert({
     where: { endpoint },
     create: { userId, endpoint, p256dh: keys.p256dh, auth: keys.auth },
@@ -109,6 +114,10 @@ export async function notifyChannelMembers({ channelId, senderId, title, body, t
     const payload = JSON.stringify({ title, body: body.slice(0, 140), channelId, tag });
     await Promise.all(
       subs.map(async (sub) => {
+        if (!isTrustedPushEndpoint(sub.endpoint)) {
+          await removeSubscription(sub.userId, sub.endpoint);
+          return;
+        }
         try {
           await webpush.sendNotification(
             { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },

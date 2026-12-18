@@ -1355,9 +1355,12 @@ test("push: vapid key, subscribe stores the endpoint, unsubscribe removes it", a
   assert.ok(publicKey === null || typeof publicKey === "string", "vapid key route answers");
 
   const subscription = {
-    endpoint: `https://push.test.invalid/${stamp()}`,
+    endpoint: `https://fcm.googleapis.com/fcm/send/test-${stamp()}`,
     keys: { p256dh: "BFakeP256dhKeyForTestingOnly", auth: "FakeAuthKeyForTesting" },
   };
+  await assert.rejects(api("/api/push/subscribe", {
+    method: "POST", token, body: { subscription: { ...subscription, endpoint: "https://127.0.0.1/internal" } },
+  }), /400/, "untrusted push destinations are rejected before persistence");
   await api("/api/push/subscribe", { method: "POST", token, body: { subscription } });
   const stored = await prisma.pushSubscription.findUnique({ where: { endpoint: subscription.endpoint } });
   assert.ok(stored, "subscription persisted");
