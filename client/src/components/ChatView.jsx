@@ -625,6 +625,7 @@ export default function ChatView({
           </div>
         ) : (
           <MessageInput
+            key={`${meId}:${channel.id}`}
             ref={inputApiRef}
             socket={socket}
             channelId={channel.id}

@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { SendHorizontal, Paperclip, X, Loader2, FileText } from "lucide-react";
 import { makeClientId } from "../emitAck.js";
 import Avatar from "./Avatar.jsx";
@@ -18,9 +18,21 @@ const ACCEPTED = [
 const ACCEPT_ATTR = [...ACCEPTED, ".txt", ".md"].join(",");
 
 const drafts = new Map();
+const draftListeners = new Set();
+
+function subscribeDrafts(listener) {
+  draftListeners.add(listener);
+  return () => draftListeners.delete(listener);
+}
+
+function updateDraft(key, text) {
+  if (text) drafts.set(key, { text });
+  else drafts.delete(key);
+  for (const listener of draftListeners) listener();
+}
 
 export function getDraft(channelId, userId) {
-  const t = drafts.get(JSON.stringify([userId, channelId]));
+  const t = drafts.get(JSON.stringify([userId, channelId]))?.text;
   return typeof t === "string" && t.trim() ? t : "";
 }
 
@@ -35,7 +47,8 @@ export default forwardRef(function MessageInput(
   { socket, channelId, meId, members = [], placeholder = "Write a message…", onSent, onQueue, offline, replyTo = null, onClearReply },
   ref
 ) {
-  const [value, setValue] = useState("");
+  const draftKey = JSON.stringify([meId, channelId]);
+  const value = useSyncExternalStore(subscribeDrafts, () => drafts.get(draftKey)?.text ?? "");
   const [mention, setMention] = useState(null);
   const [mentionIdx, setMentionIdx] = useState(0);
   const [file, setFile] = useState(null);
@@ -47,10 +60,6 @@ export default forwardRef(function MessageInput(
   const typingOn = useRef(false);
   const fileRef = useRef(null);
   const taRef = useRef(null);
-  const draftKey = JSON.stringify([meId, channelId]);
-
-  const valueRef = useRef("");
-  valueRef.current = value;
 
   useLayoutEffect(() => {
     return () => {
@@ -59,11 +68,6 @@ export default forwardRef(function MessageInput(
   }, [draftKey]);
 
   useEffect(() => {
-    setValue(drafts.get(draftKey) ?? "");
-    setMention(null);
-    setSaving(false);
-    clearStaged();
-    typingOn.current = false;
     requestAnimationFrame(() => {
       if (taRef.current) {
         autoresize(taRef.current);
@@ -73,8 +77,6 @@ export default forwardRef(function MessageInput(
     return () => {
       if (socket && channelId && typingOn.current) socket.emit("typing_stop", { channelId });
       clearTimeout(typingTimer.current);
-      if (valueRef.current.trim()) drafts.set(draftKey, valueRef.current);
-      else drafts.delete(draftKey);
     };
   }, [draftKey, channelId]);
 
@@ -178,7 +180,7 @@ export default forwardRef(function MessageInput(
     const before = value.slice(0, mention.start);
     const after = value.slice(caret);
     const next = `${before}@${u.username} ${after}`;
-    setValue(next);
+    updateDraft(draftKey, next);
     emitTyping(next);
     setMention(null);
     setMentionIdx(0);
@@ -195,7 +197,7 @@ export default forwardRef(function MessageInput(
     const text = value.trim();
     if ((!text && !file) || !channelId || queueRequest.current) return;
     const request = Symbol("queued draft");
-    const caption = value;
+    const caption = drafts.get(draftKey);
     queueRequest.current = request;
     setSaving(true);
     setFileError("");
@@ -217,19 +219,14 @@ export default forwardRef(function MessageInput(
     } finally {
       if (queueRequest.current === request) setSaving(false);
     }
-    if (queueRequest.current !== request) {
-      if (drafts.get(draftKey) === caption) drafts.delete(draftKey);
-      return;
-    }
+    if (drafts.get(draftKey) === caption) updateDraft(draftKey, "");
+    if (queueRequest.current !== request) return;
     queueRequest.current = null;
     if (typingOn.current) {
       typingOn.current = false;
       socket?.emit("typing_stop", { channelId });
     }
     clearTimeout(typingTimer.current);
-    valueRef.current = "";
-    setValue("");
-    drafts.delete(draftKey);
     setMention(null);
     clearStaged();
     onClearReply?.();
@@ -346,7 +343,7 @@ export default forwardRef(function MessageInput(
             readOnly={saving}
             maxLength={MAX_MESSAGE_CHARS}
             onChange={(e) => {
-              setValue(e.target.value);
+              updateDraft(draftKey, e.target.value);
               emitTyping(e.target.value);
               autoresize(e.target);
               setMention(detectMention(e.target.value, e.target.selectionStart ?? e.target.value.length));
