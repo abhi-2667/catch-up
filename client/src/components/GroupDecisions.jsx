@@ -54,9 +54,9 @@ function DecisionCard({ item, channel, meId, canManageGroup, onJump, refresh }) 
   const [dueOn, setDueOn] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const canManage = canManageGroup || item.decisionById === meId;
+  const canManage = canManageGroup;
   const hasTask = !!(item.decisionOwnerId || item.decisionDueOn || item.decisionCompletedAt);
-  const canComplete = hasTask && (canManage || item.decisionOwnerId === meId);
+  const canComplete = hasTask && (item.decisionOwnerId ? item.decisionOwnerId === meId : canManage);
   const details = decisionDetails(item);
 
   function edit() {
@@ -86,7 +86,7 @@ function DecisionCard({ item, channel, meId, canManageGroup, onJump, refresh }) 
       <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-ink">{decisionTitle(item)}</p>
       <p className="mt-1 text-xs text-muted">{item.decisionBy && "@" + item.decisionBy.username + " · "}{new Date(item.decisionAt).toLocaleDateString()}</p>
       <div className="mt-3 border-t border-line pt-2.5">
-        {editing ? (
+        {editing && canManage ? (
           <form className="grid gap-2.5" onSubmit={(event) => {
             event.preventDefault();
             save({ ownerId: ownerId || null, dueOn: dueOn || null });
@@ -156,6 +156,7 @@ export default function GroupDecisions({ channel, summary, onJump, onClose, meId
           <div className="min-w-0 flex-1">
             <h2 className="font-display text-xl font-semibold">Group decisions</h2>
             <p className="truncate text-sm text-muted">{channel.name}</p>
+            <p className="mt-1 text-xs text-muted">{canManageGroup ? "You manage decisions as a group admin." : "Group admins manage decisions. Assigned members update their own status."}</p>
           </div>
           <button ref={closeButton} type="button" className="icon-btn" aria-label="Close group decisions" onClick={onClose}><X size={18} /></button>
         </header>
@@ -164,7 +165,7 @@ export default function GroupDecisions({ channel, summary, onJump, onClose, meId
             <p className="text-sm text-danger">{error}</p>
             <button type="button" className="btn-ghost mt-2" onClick={refresh}>Try again</button>
           </div> : !decisions ? <p role="status" className="text-sm text-muted">Loading group decisions…</p>
-          : !decisions.length ? <p className="text-sm text-muted">Open a message’s actions and choose Mark as decision to add it here.</p>
+          : !decisions.length ? <p className="text-sm text-muted">{canManageGroup ? "Open a message’s actions and choose Mark as decision to add it here." : "Decisions recorded by group admins will appear here."}</p>
           : <ul className="space-y-2">
             {decisions.map((item) => <DecisionCard key={item.id} item={item} channel={channel} meId={meId}
               canManageGroup={canManageGroup} refresh={refresh} onJump={() => { onClose(); onJump(channel.id, item.id); }} />)}

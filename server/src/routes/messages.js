@@ -323,19 +323,19 @@ router.put("/:messageId/decision", validate({
   const { marked } = req.body;
   const visible = { id, isDeleted: false, channel: decisionMembership(userId) };
   const payload = await prisma.$transaction(async (tx) => {
-    // Keep concurrent mark/unmark requests in one order, with the first mark retaining its attribution.
+    const candidate = await tx.message.findFirst({ where: visible, select: { channelId: true } });
+    if (!candidate) return null;
+    // Serialize decisions with group membership and role changes.
+    await tx.$queryRaw`SELECT "id" FROM "Channel" WHERE "id" = ${candidate.channelId} FOR NO KEY UPDATE`;
     await tx.$queryRaw`SELECT "id" FROM "Message" WHERE "id" = ${id} FOR UPDATE`;
     const message = await tx.message.findFirst({
       where: visible, select: { id: true, channelId: true, ...decisionFields },
     });
     if (!message) return null;
-    if (!marked && message.decisionAt && message.decisionById !== userId) {
-      const membership = await tx.channelMember.findUnique({
-        where: { userId_channelId: { userId, channelId: message.channelId } }, select: { role: true },
-      });
-      if (membership?.role !== "ADMIN" &&
-          !await tx.user.findFirst({ where: { id: userId, isAdmin: true }, select: { id: true } })) return false;
-    }
+    const member = await tx.channelMember.findUnique({
+      where: { userId_channelId: { userId, channelId: message.channelId } }, select: { role: true },
+    });
+    if (member?.role !== "ADMIN") return false;
     if (marked === !!message.decisionAt) return message;
     const updated = await tx.message.updateMany({
       where: visible,
@@ -349,7 +349,7 @@ router.put("/:messageId/decision", validate({
     });
   });
   if (payload === null) return res.status(404).json({ error: "Group message not found." });
-  if (payload === false) return res.status(403).json({ error: "Only the person who marked this decision or an admin can remove it." });
+  if (payload === false) return res.status(403).json({ error: "Only group admins can record or remove decisions." });
   await deliverToChannel(getIo(req), payload.channelId, "message:decision", payload);
   res.json(payload);
 });
@@ -382,10 +382,18 @@ router.put("/:messageId/decision-task", validate({ params: messageParams, body: 
     const member = await tx.channelMember.findUnique({
       where: { userId_channelId: { userId, channelId: decision.channelId } }, select: { role: true },
     });
-    const organizer = decision.decisionById === userId || member?.role === "ADMIN" ||
-      !!await tx.user.findFirst({ where: { id: userId, isAdmin: true }, select: { id: true } });
-    if (!organizer && (!(done !== undefined && decision.decisionOwnerId === userId) ||
-        ownerId !== undefined || dueOn !== undefined)) return { error: "Only the decision organizer can assign work; the owner can update its status.", status: 403 };
+    const groupAdmin = member?.role === "ADMIN";
+    if (!groupAdmin && (ownerId !== undefined || dueOn !== undefined)) {
+      return { error: "Only group admins can change assignments or deadlines.", status: 403 };
+    }
+    const effectiveOwner = ownerId === undefined ? decision.decisionOwnerId : ownerId;
+    const effectiveDueOn = dueOn === undefined ? decision.decisionDueOn : dueOn;
+    if (done !== undefined && (effectiveOwner ? effectiveOwner !== userId : !groupAdmin)) {
+      return { error: "Only the assigned member can update an assigned decision’s status.", status: 403 };
+    }
+    if (done !== undefined && !effectiveOwner && !effectiveDueOn && !decision.decisionCompletedAt) {
+      return { error: "Set an owner or deadline before completing a decision.", status: 400 };
+    }
     if (ownerId && !await tx.channelMember.findFirst({
       where: { channelId: decision.channelId, userId: ownerId, hiddenAt: null }, select: { id: true },
     })) return { error: "Choose a current group member.", status: 400 };

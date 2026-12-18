@@ -645,35 +645,25 @@ router.delete("/:channelId/members/:userId", validate({ params: channelMemberPar
   const { channelId, userId } = req.params;
   const gate = await requireGroupMember(meId, channelId);
   if (gate.error) return res.status(gate.error).json({ error: "Not allowed." });
-  if (userId !== meId) {
-    const mine = await myMembership(meId, channelId);
-    if (mine?.role !== "ADMIN") return res.status(403).json({ error: "Only admins can remove members." });
-  }
-  const target = await prisma.channelMember.findUnique({
-    where: { userId_channelId: { userId, channelId } },
-  });
-  if (!target) return res.status(404).json({ error: "Not a member." });
-  // don't strand a group without any admin (nobody could add/mod/admin again
-  // until the boot backfill runs)
-  if (target.role === "ADMIN") {
-    const [admins, members] = await Promise.all([
-      prisma.channelMember.count({ where: { channelId, role: "ADMIN" } }),
-      prisma.channelMember.count({ where: { channelId } }),
-    ]);
-    if (admins <= 1 && members > 1) {
-      return res.status(400).json({ error: "Promote another admin before leaving." });
-    }
-  }
   const removed = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT "id" FROM "Channel" WHERE "id" = ${channelId} FOR NO KEY UPDATE`;
-    const current = await tx.channelMember.deleteMany({ where: { id: target.id } });
-    if (current.count) await tx.message.updateMany({
+    const mine = await tx.channelMember.findUnique({ where: { userId_channelId: { userId: meId, channelId } } });
+    if (!mine || (userId !== meId && mine.role !== "ADMIN")) return { status: 403, error: "Only admins can remove members." };
+    const target = await tx.channelMember.findUnique({ where: { userId_channelId: { userId, channelId } } });
+    if (!target) return { status: 404, error: "Not a member." };
+    if (target.role === "ADMIN") {
+      const admins = await tx.channelMember.count({ where: { channelId, role: "ADMIN" } });
+      const members = await tx.channelMember.count({ where: { channelId } });
+      if (admins <= 1 && members > 1) return { status: 400, error: "Promote another admin before leaving." };
+    }
+    await tx.channelMember.delete({ where: { id: target.id } });
+    await tx.message.updateMany({
       where: { channelId, decisionOwnerId: userId },
       data: { decisionOwnerId: null },
     });
-    return current.count;
+    return { ok: true };
   });
-  if (!removed) return res.status(404).json({ error: "Not a member." });
+  if (removed.error) return res.status(removed.status).json({ error: removed.error });
   const io = getIo(req);
   if (io) {
     io.to(`user:${userId}`).emit("channel:removed", { channelId });
@@ -710,11 +700,16 @@ router.post("/:channelId/admins", validate({ params: channelParams, body: adminB
   const { userId } = req.body;
   const gate = await requireGroupMember(meId, channelId);
   if (gate.error) return res.status(gate.error).json({ error: "Not allowed." });
-  const mine = await myMembership(meId, channelId);
-  if (mine?.role !== "ADMIN") return res.status(403).json({ error: "Only admins can do this." });
-  const target = await prisma.channelMember.findUnique({ where: { userId_channelId: { userId, channelId } } });
-  if (!target) return res.status(404).json({ error: "Not a member." });
-  await prisma.channelMember.update({ where: { id: target.id }, data: { role: "ADMIN" } });
+  const result = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "Channel" WHERE "id" = ${channelId} FOR NO KEY UPDATE`;
+    const mine = await tx.channelMember.findUnique({ where: { userId_channelId: { userId: meId, channelId } } });
+    if (mine?.role !== "ADMIN") return { status: 403, error: "Only admins can do this." };
+    const target = await tx.channelMember.findUnique({ where: { userId_channelId: { userId, channelId } } });
+    if (!target) return { status: 404, error: "Not a member." };
+    await tx.channelMember.update({ where: { id: target.id }, data: { role: "ADMIN" } });
+    return { ok: true };
+  });
+  if (result.error) return res.status(result.status).json({ error: result.error });
   const channel = await loadDTO(channelId, meId);
   await deliverToChannel(getIo(req), channelId, "channel:updated", { channel });
   res.json({ channel });
@@ -727,15 +722,18 @@ router.delete("/:channelId/admins/:userId", validate({ params: channelMemberPara
   const { channelId, userId } = req.params;
   const gate = await requireGroupMember(meId, channelId);
   if (gate.error) return res.status(gate.error).json({ error: "Not allowed." });
-  const mine = await myMembership(meId, channelId);
-  if (mine?.role !== "ADMIN") return res.status(403).json({ error: "Only admins can do this." });
-  const target = await prisma.channelMember.findUnique({ where: { userId_channelId: { userId, channelId } } });
-  if (!target) return res.status(404).json({ error: "Not a member." });
-  const adminCount = await prisma.channelMember.count({ where: { channelId, role: "ADMIN" } });
-  if (target.role === "ADMIN" && adminCount <= 1) {
-    return res.status(400).json({ error: "A group needs at least one admin." });
-  }
-  await prisma.channelMember.update({ where: { id: target.id }, data: { role: "MEMBER" } });
+  const result = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "Channel" WHERE "id" = ${channelId} FOR NO KEY UPDATE`;
+    const mine = await tx.channelMember.findUnique({ where: { userId_channelId: { userId: meId, channelId } } });
+    if (mine?.role !== "ADMIN") return { status: 403, error: "Only admins can do this." };
+    const target = await tx.channelMember.findUnique({ where: { userId_channelId: { userId, channelId } } });
+    if (!target) return { status: 404, error: "Not a member." };
+    const adminCount = await tx.channelMember.count({ where: { channelId, role: "ADMIN" } });
+    if (target.role === "ADMIN" && adminCount <= 1) return { status: 400, error: "A group needs at least one admin." };
+    await tx.channelMember.update({ where: { id: target.id }, data: { role: "MEMBER" } });
+    return { ok: true };
+  });
+  if (result.error) return res.status(result.status).json({ error: result.error });
   const channel = await loadDTO(channelId, meId);
   await deliverToChannel(getIo(req), channelId, "channel:updated", { channel });
   res.json({ channel });

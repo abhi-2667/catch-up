@@ -146,8 +146,8 @@ export default function ChatView({
   const [matchIdx, setMatchIdx] = useState(0);
   const [replyTo, setReplyTo] = useState(null);
 
-  const canModerateOthers =
-    meIsAdmin || (channel?.isGroup && channel.members?.some((m) => m.id === meId && m.role === "ADMIN"));
+  const canManageGroup = !!(channel?.isGroup && channel.members?.some((m) => m.id === meId && m.role === "ADMIN"));
+  const canModerateOthers = meIsAdmin || canManageGroup;
   const canPin = !channel?.isGroup || !!canModerateOthers;
   const [reports, setReports] = useState([]);
   const [reportsError, setReportsError] = useState("");
@@ -624,7 +624,7 @@ export default function ChatView({
             onJumpToMessage={onJumpToMessage}
             canModerate={!!canModerateOthers}
             canPin={canPin}
-            onMarkDecision={channel.isGroup ? (messageId, marked) =>
+            onMarkDecision={canManageGroup ? (messageId, marked) =>
               api.markDecision(messageId, marked).catch((error) => toast(error.message, "error")) : undefined}
             onUpdateDecision={channel.isGroup ? onUpdateDecision : undefined}
             onTogglePin={onTogglePin}
@@ -762,7 +762,7 @@ export default function ChatView({
       </aside>
 
       {showDecisions && channel.isGroup && <GroupDecisions key={channel.id} channel={channel} summary={decisionSummary}
-        meId={meId} canManageGroup={canModerateOthers} onClose={() => setShowDecisions(false)} onJump={onJumpToMessage} />}
+        meId={meId} canManageGroup={canManageGroup} onClose={() => setShowDecisions(false)} onJump={onJumpToMessage} />}
 
       {/* Info Panel (Right Drawer) */}
       {showInfo && (
@@ -786,7 +786,7 @@ export default function ChatView({
               {channel.isGroup ? (
                 <div className="relative shrink-0">
                   <ChannelAvatar channel={channel} size={44} />
-                  {canModerateOthers && (
+                  {canManageGroup && (
                     <>
                       <button
                         type="button"
@@ -818,7 +818,7 @@ export default function ChatView({
               <div className="min-w-0 flex-1">
                 <p className="truncate text-[13.5px] font-semibold text-ink">{channel.name}</p>
                 <p className="truncate text-xs text-muted">{subtitle}</p>
-                {channel.isGroup && canModerateOthers && channel.imageUrl && (
+                {channel.isGroup && canManageGroup && channel.imageUrl && (
                   <button
                     type="button"
                     disabled={busy === "image"}
@@ -1003,7 +1003,7 @@ export default function ChatView({
                           <span className="truncate">{m.username}</span>
                           {isAdmin && (
                             <span
-                              title="Admin"
+                              title="Group admin · manages decisions and members"
                               className="inline-flex items-center gap-0.5 rounded-full bg-accent-surface px-1.5 py-px font-mono text-[8.5px] uppercase tracking-[0.06em] text-accent-text"
                             >
                               <Crown size={8} /> Admin
@@ -1018,7 +1018,7 @@ export default function ChatView({
                       </div>
 
                       {channel.isGroup && iAmAdmin && m.id !== meId && (
-                        <div className="hidden shrink-0 items-center gap-0.5 group-hover/member:flex">
+                        <div className="flex shrink-0 items-center gap-0.5">
                           <button
                             title={isAdmin ? `Dismiss ${m.username} as admin` : `Promote ${m.username} to admin`}
                             aria-label={isAdmin ? `Dismiss ${m.username} as admin` : `Make ${m.username} admin`}

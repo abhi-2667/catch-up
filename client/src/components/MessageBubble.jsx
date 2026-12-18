@@ -167,7 +167,7 @@ export default function MessageBubble({
   const [reactionBusy, setReactionBusy] = useState(false);
   const [decisionBusy, setDecisionBusy] = useState(false);
   const reactionRequest = useRef(false);
-  const canMarkDecision = onMarkDecision && (!msg.decisionAt || msg.decisionById === meId || canPin);
+  const canMarkDecision = !!onMarkDecision;
   const decisionAction = msg.decisionAt ? "Remove decision mark" : "Mark as decision";
 
   const actionsRef = useRef(null);

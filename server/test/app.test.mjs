@@ -1809,6 +1809,14 @@ test("decision assignments and the catch-up digest respect membership and owners
   assert.ok(first.id && next.id);
   const markedPath = "/api/messages/" + first.id + "/decision";
   const taskPath = markedPath + "-task";
+  await assert.rejects(api(markedPath, { method: "PUT", token: peer.token, body: { marked: true } }), /403/);
+  await assert.rejects(api(markedPath, { method: "PUT", token: outsider.token, body: { marked: true } }), /404/);
+  const adminsPath = "/api/channels/" + channel.id + "/admins";
+  await api(adminsPath, { method: "POST", token: organizer.token, body: { userId: peer.user.id } });
+  await api(markedPath, { method: "PUT", token: peer.token, body: { marked: true } });
+  await api(adminsPath + "/" + peer.user.id, { method: "DELETE", token: organizer.token });
+  await assert.rejects(api(markedPath, { method: "PUT", token: peer.token, body: { marked: false } }), /403/);
+  await assert.rejects(api(taskPath, { method: "PUT", token: peer.token, body: { ownerId: peer.user.id } }), /403/);
   await api(markedPath, { method: "PUT", token: organizer.token, body: { marked: true } });
   const day = new Date().toISOString().slice(0, 10);
   for (const [token, ownerId, status] of [
@@ -1823,6 +1831,7 @@ test("decision assignments and the catch-up digest respect membership and owners
   assert.equal(decision.decisionDueOn.slice(0, 10), day);
   await assert.rejects(api(taskPath, { method: "PUT", token: assignee.token, body: { dueOn: "2099-01-01" } }), /403/);
   await assert.rejects(api(taskPath, { method: "PUT", token: peer.token, body: { done: true } }), /403/);
+  await assert.rejects(api(taskPath, { method: "PUT", token: organizer.token, body: { done: true } }), /403/);
 
   await api("/api/channels/" + channel.id + "/reading-point", {
     method: "PUT", token: assignee.token, body: { messageId: first.id },
