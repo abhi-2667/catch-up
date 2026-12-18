@@ -5,6 +5,7 @@ import {
   CalendarDays,
   BookOpenCheck,
   MoreHorizontal,
+  MessageCircle,
   ChevronsUpDown,
   Inbox,
   Link2,
@@ -163,6 +164,7 @@ export default function Sidebar({
   }, []);
 
   const activeChannels = useMemo(() => channels.filter((c) => !c.archived), [channels]);
+  const noChats = channelsLoaded && !channelsError && !hasMoreChannels && activeChannels.length === 0 && !scoped;
   const requestChannels = useMemo(() => activeChannels.filter((c) => c.isRequest), [activeChannels]);
   const conversationChannels = useMemo(() => activeChannels.filter((c) => !c.isRequest), [activeChannels]);
   const readingQueue = conversationChannels.filter((channel) => channel.readingPoint);
@@ -254,7 +256,7 @@ export default function Sidebar({
 
   return (
     <aside className="flex h-full min-h-0 flex-col bg-shell" aria-label="Inbox">
-      <header className="inbox-brand-bar relative z-20 flex h-[76px] shrink-0 items-center justify-between gap-2 px-5 lg:px-[26px]">
+      <header className="inbox-brand-bar relative z-20 flex h-[76px] shrink-0 items-center justify-between gap-2 px-5 lg:pl-[26px] lg:pr-[21px]">
         <button type="button" onClick={() => { setShowArchived(false); setTab("all"); setQuery(""); onSelect(null); }} aria-label="Show inbox" className="rounded-md">
           <Brand />
         </button>
@@ -286,7 +288,7 @@ export default function Sidebar({
       </header>
 
       {/* Search */}
-      <div className="shrink-0 px-[19px] pt-[3px]">
+      {!noChats && <div className="shrink-0 px-[19px] pt-[3px]">
         <div className="sidebar-search flex h-[42px] w-full items-center gap-2 rounded-xl border border-transparent px-3 transition focus-within:border-accent/70 focus-within:ring-[3px] focus-within:ring-accent/10">
           <Search size={16} className="shrink-0 text-muted" />
           <input
@@ -321,9 +323,9 @@ export default function Sidebar({
             </button>
           )}
         </div>
-      </div>
+      </div>}
 
-      {!activeId && !showArchived && overview?.data && (
+      {!noChats && !activeId && !showArchived && overview?.data && (
         <div className="mx-3 mt-3 grid shrink-0 grid-cols-3 divide-x divide-line overflow-hidden rounded-lg border border-line bg-app md:hidden" aria-label="Inbox attention overview">
           {[
             { label: "Unread chats", icon: Inbox, count: overview.data.unread.count, open: onOpenDigest },
@@ -338,11 +340,11 @@ export default function Sidebar({
         </div>
       )}
 
-      <div className="flex shrink-0 items-center justify-between gap-2 px-4 pt-3 sm:px-5 md:hidden">
+      {!noChats && <div className="flex shrink-0 items-center justify-between gap-2 px-4 pt-3 sm:px-5 md:hidden">
         <h1 className="min-w-0 truncate font-display text-[18px] font-semibold tracking-tight text-ink">
           {showArchived ? "Archived" : "Inbox"}
         </h1>
-      </div>
+      </div>}
 
       {/* Global message search results */}
       {msgSearchError && (
@@ -392,7 +394,7 @@ export default function Sidebar({
 
       {/* Main Conversation List */}
       {reminderButton}
-      <div className="slim-scroll min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-3" role="list" aria-label="Conversations" aria-busy={(!channelsLoaded && !channelsError) || loadingMore}>
+      <div className={`slim-scroll min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-3 ${noChats ? "flex flex-col justify-center" : ""}`} role="list" aria-label="Conversations" aria-busy={(!channelsLoaded && !channelsError) || loadingMore}>
         {(!channelsLoaded && !channelsError || scoped && loadingMore && !filtered.length) && <InboxRowsLoading sidebar />}
         {channelsError && (
           <div className="mx-2 my-2 rounded-md border border-line bg-panel p-3 text-xs text-muted" role="status">
@@ -572,23 +574,18 @@ export default function Sidebar({
         )}
 
         {channelsLoaded && !channelsError && !loadingMore && !moreError && !hasMore && filtered.length === 0 && (showArchived || tab === "groups" || requestChannels.length === 0 || queryText) && (
-          <div className="mx-1 flex min-h-[180px] flex-col items-center justify-center px-3.5 py-5 text-center">
-            <span className="mb-3 grid size-10 place-items-center rounded-xl bg-panel text-accent-text"><Inbox size={20} strokeWidth={1.7} aria-hidden="true" /></span>
-            <p className="text-sm font-semibold text-ink">{query ? "No matches" : showArchived ? "Nothing archived" : "No conversations here"}</p>
-            {!query && !showArchived && tab === "all" && (
-              <>
-                <p className="mt-1 text-sm text-muted">Start with someone’s full @username.</p>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <button type="button" onClick={onOpenPeople} className="btn-ghost gap-2">
-                    <UserRound size={15} aria-hidden="true" /> Find people
-                  </button>
-                  <button type="button" onClick={copyMyLink} className="btn-quiet md:hidden">
-                    <Link2 size={15} aria-hidden="true" /> Copy my profile link
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
+          noChats ? (
+            <div className="flex -translate-y-1.5 flex-col items-center px-2 py-3 text-center">
+              <span className="mb-2 grid size-11 place-items-center rounded-[14px] bg-panel text-accent"><MessageCircle size={18} strokeWidth={1.8} aria-hidden="true" /></span>
+              <p className="text-sm font-semibold text-ink">No chats yet</p>
+              <p className="mt-2 text-[13px] text-muted">Chats you start will be listed here.</p>
+            </div>
+          ) : (
+            <div className="mx-1 flex min-h-[180px] flex-col items-center justify-center px-3.5 py-5 text-center">
+              <span className="mb-3 grid size-10 place-items-center rounded-xl bg-panel text-accent-text"><Inbox size={20} strokeWidth={1.7} aria-hidden="true" /></span>
+              <p className="text-sm font-semibold text-ink">{query ? "No matches" : showArchived ? "Nothing archived" : "No conversations here"}</p>
+            </div>
+          )
         )}
         {moreError && (
           <p role="status" className="mt-2 px-2 text-xs text-muted">
@@ -616,7 +613,7 @@ export default function Sidebar({
         </button>
       </nav>
 
-      <footer className="mx-[19px] shrink-0 border-t border-line pb-[max(.75rem,env(safe-area-inset-bottom))] pt-2">
+      <footer className="mx-[19px] shrink-0 border-t border-line pb-[max(.375rem,env(safe-area-inset-bottom))] pt-2">
         <div className="flex items-center gap-1">
           <div className="relative min-w-0 flex-1">
             <button
@@ -625,9 +622,9 @@ export default function Sidebar({
               title="Account"
               aria-label="Open account menu"
               aria-expanded={profileMenu}
-              className="flex min-h-[49px] w-full min-w-0 items-center gap-3 rounded-lg px-2 text-left hover:bg-hover"
+              className="flex min-h-[49px] w-full min-w-0 items-center gap-3 rounded-lg px-[7px] text-left hover:bg-hover"
             >
-              <Avatar user={user} size={36} singleInitial />
+              <Avatar user={user} size={34} singleInitial />
               <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink">@{user?.username}</span>
               <ChevronsUpDown size={15} className="shrink-0 text-muted" aria-hidden="true" />
             </button>
@@ -654,6 +651,9 @@ export default function Sidebar({
                   <button type="button" className="menu-item" onClick={() => { setProfileMenu(false); onOpenWorkspaceSearch(); }}>
                     <Search size={15} /> Search workspace
                   </button>
+                  {noChats && <button type="button" className="menu-item" onClick={() => { setProfileMenu(false); setShowArchived(true); setTab("all"); }}>
+                    <Archive size={15} /> Archived conversations
+                  </button>}
                   {totalUnread > 0 && <button type="button" className="menu-item" onClick={() => { setProfileMenu(false); onMarkAllRead(); }}>
                     <CheckCheck size={15} /> Mark all conversations as read
                   </button>}

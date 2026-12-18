@@ -1374,7 +1374,7 @@ function Shell() {
       {inboxPending && <p role="status" className="sr-only">Loading conversations…</p>}
       {/* conversation list — full screen on mobile when nothing selected */}
       <div
-        className={`h-full w-full min-h-0 shrink-0 overflow-hidden border-r border-line bg-shell md:w-[274px] lg:w-[306px] xl:w-[318px] ${
+        className={`h-full w-full min-h-0 shrink-0 overflow-hidden border-r border-line bg-shell md:w-[274px] lg:w-[306px] xl:w-[23.6vw] xl:max-w-[318px] ${
           activeId || openingChat ? "hidden md:block" : "block"
         }`}
       >

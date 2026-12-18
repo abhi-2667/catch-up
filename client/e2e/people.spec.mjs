@@ -18,7 +18,7 @@ async function register(context, baseURL, user, isPrivate = false) {
 }
 
 async function findPeople(page) {
-  await page.getByRole("main").getByRole("button", { name: "Find by @username", exact: true }).click();
+  await page.getByRole("main").getByRole("button", { name: /^(Find by @username|New chat – find by @username)$/ }).click();
   return page.getByRole("dialog", { name: "New chat" });
 }
 
@@ -172,7 +172,7 @@ test("only exact handles resolve and shared links survive registration", async (
     await expect(page).toHaveURL(link);
     await profile.getByRole("button", { name: "Close", exact: true }).click();
     await expect(page).toHaveURL(`${baseURL}/`);
-    await expect(page.getByRole("main", { name: "Your inbox" }).getByRole("button", { name: "Find by @username", exact: true })).toBeVisible();
+    await expect(page.getByRole("main", { name: "Your inbox" }).getByRole("button", { name: /^(Find by @username|New chat – find by @username)$/ })).toBeVisible();
 
     const dialog = await findPeople(page);
     const input = dialog.getByRole("textbox", { name: "Find people" });
@@ -466,14 +466,14 @@ test("the landing page links to signup and shows each real loading stage", async
       await expect(loginPage.getByRole("heading", { name: "Your inbox" })).toBeVisible();
       await expect(loginPage.getByRole("list", { name: "Conversations", exact: true }).locator(".inbox-row-skeleton")).toBeVisible();
       await expect(overview.locator(".inbox-row-skeleton")).toBeVisible();
-      await expect(overview.getByText("No recent messages yet.")).toHaveCount(0);
+      await expect(overview.getByText("Start your first conversation:", { exact: false })).toHaveCount(0);
     } finally {
       releaseLoginInbox();
     }
     await expect(overview.getByText("Couldn’t refresh your conversations.")).toBeVisible();
     failInbox = false;
     await overview.getByRole("button", { name: "Retry" }).click();
-    await expect(overview.getByText("No recent messages yet.")).toBeVisible();
+    await expect(overview.getByText("Start your first conversation:", { exact: false })).toBeVisible();
   } finally {
     await Promise.all([guest.close(), signin.close()]);
   }

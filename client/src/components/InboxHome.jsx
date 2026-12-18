@@ -1,4 +1,4 @@
-import { ArrowRight, Bell, BookOpenCheck, Flag, Link2, MessagesSquare, RefreshCw, UserRoundPlus, Users } from "lucide-react";
+import { ArrowRight, Bell, BookOpenCheck, Flag, Link2, RefreshCw, UserRoundPlus, Users } from "lucide-react";
 import Avatar from "./Avatar.jsx";
 import ChannelAvatar from "./ChannelAvatar.jsx";
 import { listStamp } from "./MessageBubble.jsx";
@@ -39,11 +39,11 @@ function conversationIcon(conversation) {
     : <Avatar user={conversation.peer ?? { username: conversation.name }} size={38} />;
 }
 
-function SummaryChip({ count, singular, plural, tone, onClick }) {
+function SummaryChip({ count, singular, plural, tone, onClick, label }) {
   return (
     <button type="button" onClick={onClick} className="overview-summary-chip">
       <span className={`overview-dot overview-tone-${tone}`} aria-hidden="true" />
-      {count === undefined ? "…" : count} {count === 1 ? singular : plural}
+      {label ?? `${count === undefined ? "…" : count} ${count === 1 ? singular : plural}`}
     </button>
   );
 }
@@ -138,17 +138,23 @@ export default function InboxHome({ user, channels, loaded, error, onRetry, onOp
   return (
     <main className="slim-scroll h-full overflow-y-auto" aria-label="Your inbox">
       {emptyAccount ? (
-        <div className="mx-auto flex min-h-full max-w-xl flex-col items-center justify-center px-6 py-10 text-center">
-          <div className="welcome-chat-icon mb-6"><MessagesSquare size={40} strokeWidth={1.35} aria-hidden="true" /></div>
-          <h2 id="inbox-overview-title" aria-label="Your inbox" className="font-display text-[30px] font-semibold tracking-tight text-ink">Welcome, {user.username}</h2>
-          <p className="mt-2 text-sm text-muted">No recent messages yet.</p>
-          <p className="mt-2 max-w-[44ch] text-sm leading-relaxed text-muted">Start a conversation with someone by their exact @username, or share your profile link.</p>
-          <div className="mt-5 flex flex-wrap justify-center gap-2">
-            <button type="button" className="btn-primary" onClick={onFindPeople}><UserRoundPlus size={16} aria-hidden="true" /> Find by @username</button>
-            <button type="button" className="btn-ghost" onClick={onNewGroup}><Users size={16} aria-hidden="true" /> New group</button>
-            <button type="button" className="btn-quiet" aria-label="Share your profile" onClick={copyMyProfile}><Link2 size={16} aria-hidden="true" /> Copy profile link</button>
+        <div className="inbox-welcome mx-auto flex min-h-full max-w-xl flex-col items-center justify-center px-6 py-10 text-center">
+          <div className="welcome-chat-illustration" aria-hidden="true">
+            <span className="welcome-chat-orb" />
+            <span className="welcome-chat-back"><span /><span /></span>
+            <span className="welcome-chat-front"><span /><span /></span>
+            <span className="welcome-chat-sparkle" />
           </div>
-          <div className="mt-7">{chips}</div>
+          <h2 id="inbox-overview-title" aria-label="Your inbox" className="mt-5 font-display text-[26px] font-semibold leading-tight tracking-tight text-ink">Welcome, {user.username}</h2>
+          <p className="mt-3 max-w-[410px] text-[15px] leading-[23px] text-muted">
+            Start your first conversation: choose <button type="button" aria-label="New chat – find by @username" onClick={onFindPeople} className="font-semibold text-ink hover:underline">New chat</button> and enter someone’s exact @username.
+          </p>
+          <div className="mt-6 flex flex-wrap justify-center gap-2">
+            <SummaryChip label="Unread chats" tone="blue" onClick={onOpenDigest} />
+            <SummaryChip label="Follow-ups" tone="amber" onClick={onOpenFollowUps} />
+            <SummaryChip label="Decisions" tone="teal" onClick={onOpenDigest} />
+          </div>
+          <p className="mt-3 text-[13px] text-muted">They’ll show up here once you’re chatting.</p>
         </div>
       ) : (
       <div className="inbox-overview mx-auto w-full max-w-[1080px] px-5 pb-10 pt-7 lg:px-9 lg:pt-8">

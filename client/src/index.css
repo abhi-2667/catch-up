@@ -304,7 +304,93 @@ textarea {
 .overview-summary-chip { @apply inline-flex min-h-9 items-center gap-2 rounded-full border border-line/80 bg-panel px-3 py-1.5 text-[12px] font-medium text-ink transition-colors hover:bg-hover; }
 .overview-dot { @apply size-2 shrink-0 rounded-full; background: rgb(var(--overview-color)); }
 .overview-date-tag { @apply shrink-0 rounded-full px-2 py-1 text-[10.5px] font-medium; color: rgb(var(--overview-color)); background: rgb(var(--overview-color) / 0.12); }
-.welcome-chat-icon { @apply grid size-20 place-items-center rounded-[24px] border border-line bg-accent-surface text-accent-text; }
+/* The welcome illustration is built from the same colors as the inbox. */
+.welcome-chat-illustration {
+  position: relative;
+  width: 184px;
+  height: 138px;
+  flex: none;
+  transform: translateX(10px);
+}
+.welcome-chat-orb {
+  position: absolute;
+  inset: 0 0 auto auto;
+  width: 70px;
+  height: 60px;
+  border-radius: 12px 12px 50% 50%;
+  background: rgb(var(--accent-surface));
+}
+.welcome-chat-back, .welcome-chat-front {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 23px;
+}
+.welcome-chat-back {
+  left: 0;
+  top: 16px;
+  width: 114px;
+  height: 60px;
+  padding-left: 23px;
+  background: rgb(var(--raised));
+}
+.welcome-chat-back::after {
+  content: "";
+  position: absolute;
+  left: 26px;
+  bottom: -20px;
+  width: 21px;
+  height: 22px;
+  background: inherit;
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+}
+.welcome-chat-front {
+  left: 63px;
+  top: 66px;
+  width: 104px;
+  height: 58px;
+  padding-left: 20px;
+  background: #d9806e;
+}
+.welcome-chat-front::after {
+  content: "";
+  position: absolute;
+  right: 23px;
+  bottom: -13px;
+  width: 18px;
+  height: 15px;
+  background: inherit;
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+}
+.welcome-chat-back span, .welcome-chat-front span {
+  display: block;
+  height: 10px;
+  border-radius: 999px;
+}
+.welcome-chat-back span:first-child { width: 67px; background: rgb(var(--hue-blue)); }
+.welcome-chat-back span:last-child { width: 43px; background: rgb(var(--muted) / .23); }
+.welcome-chat-front span:first-child { width: 63px; background: #fbe9e3; }
+.welcome-chat-front span:last-child { width: 37px; background: #efb8ac; }
+.welcome-chat-sparkle {
+  position: absolute;
+  top: 66px;
+  right: 16px;
+  width: 24px;
+  height: 24px;
+  background: #daa442;
+  clip-path: polygon(50% 0, 65% 36%, 100% 50%, 65% 65%, 50% 100%, 36% 65%, 0 50%, 36% 36%);
+}
+@media (min-width: 768px) {
+  .inbox-welcome { transform: translate(3px, 5px); }
+}
+.inbox-welcome .overview-summary-chip {
+  min-height: 38px;
+  padding-inline: 14px;
+  font-size: 13px;
+}
 .follow-up-workspace { max-width: 100%; }
 @media (min-width: 768px) { .follow-up-workspace { max-width: calc(100vw - 274px); } }
 @media (min-width: 1024px) { .follow-up-workspace { max-width: calc(100vw - 306px); } }
