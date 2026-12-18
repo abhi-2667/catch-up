@@ -225,6 +225,21 @@ textarea {
 .inbox-brand-bar {
   background: rgb(var(--shell));
 }
+.inbox-brand-bar .wordmark { font-size: 1.0625rem; gap: .45rem; }
+.inbox-brand-bar .brand-mark { width: 29px; height: 29px; border-radius: 9px; }
+.dark .inbox-brand-bar .brand-mark { color: #fff; }
+.sidebar-new-chat, .sidebar-filter {
+  background: rgb(var(--raised));
+  color: rgb(var(--accent-text));
+}
+.sidebar-search { background: rgb(var(--panel)); }
+.dark .sidebar-search { background: #171a21; }
+.dark .sidebar-new-chat, .dark .sidebar-filter {
+  background: #252837;
+  color: #c5c9ed;
+}
+.sidebar-new-chat:hover, .sidebar-filter:hover { background: rgb(var(--hover)); }
+
 
 .accent-follow-up, .thread-follow-up { --feature-color: var(--hue-clay); }
 .schedule-option {

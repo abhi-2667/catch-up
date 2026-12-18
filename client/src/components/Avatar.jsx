@@ -18,7 +18,7 @@ function toneFor(name) {
   return h % 10;
 }
 
-export default function Avatar({ user, online, size = 40, ringClass = "" }) {
+export default function Avatar({ user, online, size = 40, ringClass = "", singleInitial = false }) {
   const name = user?.username ?? "?";
   const dim = { width: size, height: size, minWidth: size, minHeight: size };
   return (
@@ -45,7 +45,7 @@ export default function Avatar({ user, online, size = 40, ringClass = "" }) {
           }}
           aria-hidden
         >
-          {initialsOf(name)}
+          {singleInitial ? initialsOf(name)[0] : initialsOf(name)}
         </span>
       )}
       {online !== undefined && (

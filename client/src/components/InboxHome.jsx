@@ -19,9 +19,9 @@ export function InboxRowsLoading({ sidebar = false }) {
     <div aria-hidden="true" className={sidebar ? "inbox-row-skeleton" : "inbox-row-skeleton divide-y divide-line"}>
       {placeholderWidths.map(([nameWidth, previewWidth]) => (
         <div key={nameWidth} className={sidebar
-          ? "flex min-h-[59px] items-center gap-2.5 px-2 py-2"
+          ? "flex min-h-[68px] items-center gap-3 px-[7px] py-2"
           : "flex min-h-[58px] items-center gap-3 px-3 py-3"}>
-          <span className={sidebar ? "size-[38px] shrink-0 rounded-lg" : "size-[33px] shrink-0 rounded-lg"} />
+          <span className={sidebar ? "size-[44px] shrink-0 rounded-xl" : "size-[33px] shrink-0 rounded-lg"} />
           <div className="grid flex-1 gap-2">
             <span className={`h-2.5 rounded ${nameWidth}`} />
             <span className={`h-2 rounded ${previewWidth}`} />

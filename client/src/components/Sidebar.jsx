@@ -7,7 +7,6 @@ import {
   MoreHorizontal,
   ChevronsUpDown,
   Inbox,
-  Plus,
   Link2,
   UserRound,
   Users,
@@ -20,8 +19,6 @@ import {
   Pin,
   Archive,
   ArchiveRestore,
-  ArrowLeft,
-  ChevronDown,
   Pencil,
   Settings,
   Sun,
@@ -257,17 +254,16 @@ export default function Sidebar({
 
   return (
     <aside className="flex h-full min-h-0 flex-col bg-shell" aria-label="Inbox">
-      <header className="inbox-brand-bar relative z-20 flex h-[60px] shrink-0 items-center justify-between gap-1 px-3 sm:px-4">
-        <button type="button" onClick={() => onSelect(null)} aria-label="Show inbox" className="rounded-md">
+      <header className="inbox-brand-bar relative z-20 flex h-[76px] shrink-0 items-center justify-between gap-2 px-5 lg:px-[26px]">
+        <button type="button" onClick={() => { setShowArchived(false); setTab("all"); setQuery(""); onSelect(null); }} aria-label="Show inbox" className="rounded-md">
           <Brand />
         </button>
         <div className="flex shrink-0 items-center gap-1">
-          <button type="button" onClick={onOpenWorkspaceSearch} className="icon-btn-sm" aria-label="Search workspace" title="Search workspace (Ctrl+K / Cmd+K)"><Search size={16} aria-hidden="true" /></button>
-          <button ref={newChatButtonRef} type="button" onClick={() => setNewChatMenu((open) => !open)} aria-label="New chat" title="New chat" aria-haspopup="menu" aria-expanded={newChatMenu} className="inline-flex min-h-8 items-center gap-1 rounded-lg bg-accent-surface px-2.5 text-xs font-semibold text-accent-text hover:bg-hover"><Plus size={14} aria-hidden="true" /> New chat</button>
+          <button ref={newChatButtonRef} type="button" onClick={() => setNewChatMenu((open) => !open)} aria-label="New chat" title="New chat" aria-haspopup="menu" aria-expanded={newChatMenu} className="sidebar-new-chat inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 text-[13px] font-semibold hover:bg-hover"><Pencil size={14} aria-hidden="true" /> New chat</button>
         </div>
         {newChatMenu && <>
           <div className="fixed inset-0 z-30" onClick={() => setNewChatMenu(false)} aria-hidden="true" />
-          <div ref={newChatMenuRef} role="menu" aria-label="Start a conversation" className="menu absolute inset-x-3 top-[54px] z-40 p-1.5 shadow-xl"
+          <div ref={newChatMenuRef} role="menu" aria-label="Start a conversation" className="menu absolute inset-x-3 top-[66px] z-40 p-1.5 shadow-xl"
             onKeyDown={(event) => {
               if (event.key === "Escape") { event.preventDefault(); setNewChatMenu(false); newChatButtonRef.current?.focus(); }
               if (["ArrowDown", "ArrowUp"].includes(event.key)) {
@@ -289,18 +285,43 @@ export default function Sidebar({
         </>}
       </header>
 
-      <nav className="mx-3 mt-3 grid shrink-0 grid-cols-3 gap-1 rounded-lg border border-line bg-app p-1 sm:mx-4" aria-label="Inbox tools">
-        <button type="button" onClick={() => { setShowArchived(false); setTab("all"); setQuery(""); onSelect(null); }}
-          aria-current={!activeId && !showArchived ? "page" : undefined} className="inbox-tool">
-          <Inbox size={16} aria-hidden="true" /> Inbox
-        </button>
-        <button type="button" onClick={onOpenDigest} className="inbox-tool">
-          <BookOpenCheck size={15} aria-hidden="true" /> Catch up
-        </button>
-        <button type="button" onClick={onOpenFollowUps} className="inbox-tool">
-          <NotebookPen size={16} aria-hidden="true" /> Follow-ups
-        </button>
-      </nav>
+      {/* Search */}
+      <div className="shrink-0 px-[19px] pt-[3px]">
+        <div className="sidebar-search flex h-[42px] w-full items-center gap-2 rounded-xl border border-transparent px-3 transition focus-within:border-accent/70 focus-within:ring-[3px] focus-within:ring-accent/10">
+          <Search size={16} className="shrink-0 text-muted" />
+          <input
+            ref={searchRef}
+            value={query}
+            maxLength={120}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setQuery("");
+            }}
+            placeholder="Search chats"
+            aria-label="Search conversations and messages"
+            className="h-full w-full min-w-0 bg-transparent text-sm text-ink outline-none placeholder:text-muted"
+          />
+          <select aria-label="Filter conversations" value={showArchived ? "archived" : tab}
+            onChange={(event) => {
+              const value = event.target.value;
+              setShowArchived(value === "archived");
+              setTab(value === "archived" ? "all" : value);
+            }} className={`sidebar-filter shrink-0 rounded-lg px-1.5 py-1 text-xs font-medium ${showArchived ? "w-[85px]" : tab === "all" ? "w-12" : "w-[72px]"}`}>
+            {TABS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+            <option value="archived">Archived</option>
+          </select>
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label="Clear search"
+              className="grid h-5 w-5 shrink-0 place-items-center rounded text-muted transition hover:bg-hover hover:text-ink"
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+      </div>
 
       {!activeId && !showArchived && overview?.data && (
         <div className="mx-3 mt-3 grid shrink-0 grid-cols-3 divide-x divide-line overflow-hidden rounded-lg border border-line bg-app md:hidden" aria-label="Inbox attention overview">
@@ -321,38 +342,6 @@ export default function Sidebar({
         <h1 className="min-w-0 truncate font-display text-[18px] font-semibold tracking-tight text-ink">
           {showArchived ? "Archived" : "Inbox"}
         </h1>
-      </div>
-
-      {/* Search */}
-      <div className="shrink-0 px-4 pt-3 sm:px-5">
-        <div className="flex h-10 w-full items-center gap-2 rounded-lg border border-line bg-app px-2.5 transition focus-within:border-accent/70 focus-within:ring-[3px] focus-within:ring-accent/10">
-          <Search size={15} className="shrink-0 text-muted" />
-          <input
-            ref={searchRef}
-            value={query}
-            maxLength={120}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") setQuery("");
-            }}
-            placeholder="Search your inbox"
-            aria-label="Search conversations and messages"
-            className="h-full w-full min-w-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-muted/60"
-          />
-          {!showArchived && <select aria-label="Filter conversations" value={tab} onChange={(event) => setTab(event.target.value)} className="max-w-[75px] shrink-0 rounded-md bg-raised px-1.5 py-1 text-xs font-medium text-ink">
-            {TABS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-          </select>}
-          {query && (
-            <button
-              type="button"
-              onClick={() => setQuery("")}
-              aria-label="Clear search"
-              className="grid h-5 w-5 shrink-0 place-items-center rounded text-muted transition hover:bg-hover hover:text-ink"
-            >
-              <X size={13} />
-            </button>
-          )}
-        </div>
       </div>
 
       {/* Global message search results */}
@@ -403,7 +392,7 @@ export default function Sidebar({
 
       {/* Main Conversation List */}
       {reminderButton}
-      <div className="slim-scroll min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-2 sm:px-4" role="list" aria-label="Conversations" aria-busy={(!channelsLoaded && !channelsError) || loadingMore}>
+      <div className="slim-scroll min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-3" role="list" aria-label="Conversations" aria-busy={(!channelsLoaded && !channelsError) || loadingMore}>
         {(!channelsLoaded && !channelsError || scoped && loadingMore && !filtered.length) && <InboxRowsLoading sidebar />}
         {channelsError && (
           <div className="mx-2 my-2 rounded-md border border-line bg-panel p-3 text-xs text-muted" role="status">
@@ -483,7 +472,7 @@ export default function Sidebar({
                   }}
                   aria-current={active ? "true" : undefined}
                   data-group-hue={c.isGroup ? groupHue(c) : undefined}
-                  className={`relative flex min-h-[64px] w-full items-center gap-2.5 rounded-xl py-2 pl-2 pr-10 text-left transition-colors ${
+                  className={`relative flex min-h-[68px] w-full items-center gap-3 rounded-xl py-2 pl-[7px] pr-10 text-left transition-colors md:pr-[7px] ${
                     active ? "inbox-row-active" : "hover:bg-hover"
                   }`}
                 >
@@ -492,13 +481,14 @@ export default function Sidebar({
                   )}
 
                   {c.isGroup ? (
-                    <ChannelAvatar channel={c} size={40} />
+                    <ChannelAvatar channel={c} size={44} singleInitial />
                   ) : (
                     <Avatar
                       user={c.peer ?? { username: c.name }}
-                      online={isOnline(c)}
-                      size={40}
-                      ringClass={active ? "ring-1 ring-accent/30" : "ring-1 ring-line"}
+                      online={isOnline(c) || undefined}
+                      size={44}
+                      singleInitial
+                      ringClass={active ? "ring-1 ring-accent/30" : ""}
                     />
                   )}
 
@@ -506,7 +496,7 @@ export default function Sidebar({
                     <span className="flex items-baseline justify-between gap-2">
                       <span
                         className={`flex min-w-0 items-center gap-1.5 truncate text-sm ${
-                          active || hasUnread ? "font-semibold text-ink" : "font-medium text-ink/85"
+                          active || hasUnread ? "font-semibold text-ink" : "font-medium text-ink"
                         }`}
                       >
                         <span className="truncate">{c.isGroup ? c.name : `@${c.peer?.username ?? c.name}`}</span>
@@ -519,16 +509,16 @@ export default function Sidebar({
                         c.lastMessage && (
                           <span
                             title={new Date(c.lastMessage.createdAt).toLocaleString()}
-                            className={`shrink-0 text-[11px] tabular-nums ${hasUnread ? "text-accent-text" : "text-muted/80"}`}
+                            className="shrink-0 text-[11px] tabular-nums text-muted/80 md:group-hover:invisible md:group-focus-within:invisible"
                           >
-                            {listStamp(c.lastMessage.createdAt)}
+                            {Date.now() - new Date(c.lastMessage.createdAt).getTime() < 86400000 ? timeAgo(c.lastMessage.createdAt).replace(/ ago$/, "") : listStamp(c.lastMessage.createdAt)}
                           </span>
                         )
                       )}
                     </span>
 
                     <span className="mt-0.5 flex items-center justify-between gap-2">
-                      <span className={`flex min-w-0 items-center gap-1.5 truncate text-xs ${active ? "text-ink/75" : "text-muted"}`}>
+                      <span className={`flex min-w-0 items-center gap-1.5 truncate text-[12.5px] ${active ? "text-ink/75" : "text-muted"}`}>
                         {draft ? (
                           <span className="flex min-w-0 items-center gap-1 font-medium text-warn">
                             <Pencil size={10} className="shrink-0" aria-hidden />
@@ -556,7 +546,7 @@ export default function Sidebar({
                       {hasUnread && (
                         <span
                           title={mentions > 0 ? `${mentions} unread mentions` : `${c.unread} unread`}
-                          className={`grid min-w-[18px] shrink-0 place-items-center rounded-full px-1 py-px font-mono text-[9.5px] font-medium tabular-nums ${
+                          className={`grid min-h-5 min-w-5 shrink-0 place-items-center rounded-full px-1 text-[11px] font-semibold tabular-nums ${
                             mentions > 0 ? "bg-warn text-app" : "bg-accent text-on-accent"
                           }`}
                         >
@@ -568,7 +558,7 @@ export default function Sidebar({
                 </button>
                 <button type="button" aria-label={"Options for " + c.name} aria-haspopup="menu"
                   aria-expanded={ctxMenu?.channelId === c.id}
-                  className="icon-btn-sm absolute right-1.5 top-1/2 -translate-y-1/2 text-muted md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
+                  className="icon-btn-sm absolute right-1.5 top-1/2 -translate-y-1/2 text-muted md:right-[7px] md:top-1.5 md:translate-y-0 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
                   onClick={(event) => {
                     const { right, bottom } = event.currentTarget.getBoundingClientRect();
                     setCtxMenu({ channelId: c.id, x: right - 224, y: bottom + 4 });
@@ -613,7 +603,20 @@ export default function Sidebar({
         )}
       </div>
 
-      <footer className="shrink-0 border-t border-line px-3 pb-[max(.5rem,env(safe-area-inset-bottom))] pt-2 sm:px-4">
+      <nav className="mx-[19px] mb-2 grid shrink-0 grid-cols-3 gap-1 md:hidden" aria-label="Inbox tools">
+        <button type="button" onClick={() => { setShowArchived(false); setTab("all"); setQuery(""); onSelect(null); }}
+          aria-current={!activeId && !showArchived ? "page" : undefined} className="inbox-tool">
+          <Inbox size={16} aria-hidden="true" /> Inbox
+        </button>
+        <button type="button" onClick={onOpenDigest} className="inbox-tool">
+          <BookOpenCheck size={15} aria-hidden="true" /> Catch up
+        </button>
+        <button type="button" onClick={onOpenFollowUps} className="inbox-tool">
+          <NotebookPen size={16} aria-hidden="true" /> Follow-ups
+        </button>
+      </nav>
+
+      <footer className="mx-[19px] shrink-0 border-t border-line pb-[max(.75rem,env(safe-area-inset-bottom))] pt-2">
         <div className="flex items-center gap-1">
           <div className="relative min-w-0 flex-1">
             <button
@@ -622,16 +625,16 @@ export default function Sidebar({
               title="Account"
               aria-label="Open account menu"
               aria-expanded={profileMenu}
-              className="flex min-h-11 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left hover:bg-hover"
+              className="flex min-h-[49px] w-full min-w-0 items-center gap-3 rounded-lg px-2 text-left hover:bg-hover"
             >
-              <Avatar user={user} size={32} />
-              <span className="min-w-0 flex-1 truncate text-sm font-semibold text-ink">@{user?.username}</span>
+              <Avatar user={user} size={36} singleInitial />
+              <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink">@{user?.username}</span>
               <ChevronsUpDown size={15} className="shrink-0 text-muted" aria-hidden="true" />
             </button>
             {profileMenu && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setProfileMenu(false)} aria-hidden />
-                <div className="menu absolute bottom-[calc(100%+6px)] left-0 z-50 w-[15.5rem] animate-pop-in">
+                <div className="menu absolute bottom-[calc(100%+6px)] left-0 z-50 w-full min-w-[15rem] max-h-[min(70vh,30rem)] overflow-y-auto animate-pop-in">
                   <div className="flex items-center gap-3 px-2 py-2">
                     <Avatar user={user} size={34} online={connected} />
                     <div className="min-w-0 flex-1">
@@ -641,6 +644,19 @@ export default function Sidebar({
                       </p>
                     </div>
                   </div>
+                  <div className="my-1 h-px bg-line" />
+                  <button type="button" className="menu-item" onClick={() => { setProfileMenu(false); onOpenDigest(); }}>
+                    <BookOpenCheck size={15} /> Catch up
+                  </button>
+                  <button type="button" className="menu-item" onClick={() => { setProfileMenu(false); onOpenFollowUps(); }}>
+                    <NotebookPen size={15} /> Follow-ups
+                  </button>
+                  <button type="button" className="menu-item" onClick={() => { setProfileMenu(false); onOpenWorkspaceSearch(); }}>
+                    <Search size={15} /> Search workspace
+                  </button>
+                  {totalUnread > 0 && <button type="button" className="menu-item" onClick={() => { setProfileMenu(false); onMarkAllRead(); }}>
+                    <CheckCheck size={15} /> Mark all conversations as read
+                  </button>}
                   <div className="my-1 h-px bg-line" />
                   <button
                     type="button"
@@ -696,14 +712,6 @@ export default function Sidebar({
               </>
             )}
           </div>
-          <button type="button" onClick={() => { setShowArchived((value) => !value); setTab("all"); setQuery(""); }}
-              className="icon-btn" title={showArchived ? "Back to inbox" : "Archived conversations"}
-              aria-label={showArchived ? "Back to inbox" : "Archived conversations"} aria-pressed={showArchived}>
-              {showArchived ? <ArrowLeft size={16} /> : <Archive size={17} />}
-          </button>
-          {totalUnread > 0 && <button type="button" className="icon-btn" onClick={onMarkAllRead} aria-label="Mark all conversations as read" title="Mark all as read">
-            <CheckCheck size={17} />
-          </button>}
         </div>
       </footer>
 

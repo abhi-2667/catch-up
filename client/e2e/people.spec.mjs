@@ -708,9 +708,9 @@ test("large inbox pages retry, search older chats, and open paged-out links", as
     await page.getByRole("button", { name: "Show inbox" }).click();
 
     const sidebar = page.getByRole("complementary", { name: "Inbox" });
-    await sidebar.getByRole("button", { name: "Archived conversations", exact: true }).click();
+    await sidebar.getByRole("combobox", { name: "Filter conversations" }).selectOption("archived");
     await expect(sidebar.getByRole("button", { name: new RegExp(archived.name) }).first()).toBeVisible();
-    await sidebar.getByRole("button", { name: "Back to inbox", exact: true }).click();
+    await sidebar.getByRole("combobox", { name: "Filter conversations" }).selectOption("all");
     await page.keyboard.press("Control+k");
     const palette = page.getByRole("dialog", { name: "Workspace search" });
     await palette.getByRole("combobox").fill("Searchable older project");

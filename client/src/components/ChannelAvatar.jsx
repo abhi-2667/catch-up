@@ -10,9 +10,9 @@ export function groupHue(channel) {
   return groupHues[hash % groupHues.length];
 }
 
-export default function ChannelAvatar({ channel, size = 44 }) {
+export default function ChannelAvatar({ channel, size = 44, singleInitial = false }) {
   const dim = { width: size, height: size, minWidth: size, minHeight: size };
-  const radius = size >= 40 ? "rounded-2xl" : "rounded-xl";
+  const radius = singleInitial ? "rounded-xl" : size >= 40 ? "rounded-2xl" : "rounded-xl";
   if (channel?.imageUrl) {
     return (
       <img
@@ -32,7 +32,7 @@ export default function ChannelAvatar({ channel, size = 44 }) {
       data-group-hue={groupHue(channel)}
       aria-hidden
     >
-      <span className="font-display font-semibold" style={{ fontSize: Math.max(11, size * 0.36) }}>{initialsOf(channel?.name) || "G"}</span>
+      <span className="font-display font-semibold" style={{ fontSize: Math.max(11, size * 0.36) }}>{(singleInitial ? initialsOf(channel?.name)[0] : initialsOf(channel?.name)) || "G"}</span>
     </span>
   );
 }
