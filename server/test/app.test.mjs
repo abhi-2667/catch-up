@@ -1840,11 +1840,45 @@ test("decision assignments and the catch-up digest respect membership and owners
   const outsideDigest = await api("/api/digest?day=" + day, { token: outsider.token });
   assert.deepEqual([outsideDigest.reading, outsideDigest.followUps, outsideDigest.assigned, outsideDigest.decisions], [[], [], [], []]);
 
+  const { note: undated } = await api("/api/follow-ups", {
+    method: "POST", token: assignee.token, body: { id: randomUUID(), channelId: channel.id, body: "No date yet" },
+  });
+  const overviewPath = "/api/digest/overview?day=" + day;
+  const overview = await api(overviewPath, { token: assignee.token });
+  assert.equal(overview.unread.count, 1);
+  assert.equal(overview.unread.items[0].count, 2, "unread count is independent of the reading spot");
+  assert.equal(overview.pending.count, 2);
+  assert.ok(overview.pending.items.some((item) => item.id === undated.id));
+  assert.equal(overview.deadlines.count, 1);
+  assert.equal(overview.deadlines.items[0].id, first.id);
+  const peerOverview = await api(overviewPath, { token: peer.token });
+  assert.equal(peerOverview.pending.count, 0);
+  assert.equal(peerOverview.deadlines.count, 0);
+  const outsiderOverview = await api(overviewPath, { token: outsider.token });
+  assert.deepEqual([outsiderOverview.unread.count, outsiderOverview.pending.count, outsiderOverview.deadlines.count], [0, 0, 0]);
+
+  // The preview is bounded while counts include every matching conversation and follow-up.
+  for (let i = 0; i < 5; i++) {
+    const { channel: extra } = await api("/api/channels/group", {
+      method: "POST", token: organizer.token, body: { name: `Extra overview ${i}`, memberIds: [assignee.user.id] },
+    });
+    await emitAck(socket, "send_message", { channelId: extra.id, content: "Unread item", clientId: randomUUID() });
+    await api("/api/follow-ups", {
+      method: "POST", token: assignee.token, body: { id: randomUUID(), channelId: extra.id, body: `Extra follow-up ${i}` },
+    });
+  }
+  const limited = await api(overviewPath, { token: assignee.token });
+  assert.equal(limited.unread.count, 6);
+  assert.equal(limited.unread.items.length, 5);
+  assert.equal(limited.pending.count, 7);
+  assert.equal(limited.pending.items.length, 5);
+
   const complete = await api(taskPath, { method: "PUT", token: assignee.token, body: { done: true } });
   assert.ok(complete.decision.decisionCompletedAt);
   const replay = await api(taskPath, { method: "PUT", token: assignee.token, body: { done: true } });
   assert.equal(replay.decision.decisionCompletedAt, complete.decision.decisionCompletedAt);
   assert.equal((await api("/api/digest?day=" + day, { token: assignee.token })).assigned.length, 0);
+  assert.equal((await api(overviewPath, { token: assignee.token })).deadlines.count, 0);
   await api(taskPath, { method: "PUT", token: organizer.token, body: { ownerId: peer.user.id } });
   const reassigned = await api("/api/messages/" + channel.id + "/decisions", { token: organizer.token });
   assert.equal(reassigned.decisions[0].decisionOwnerId, peer.user.id);

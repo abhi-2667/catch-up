@@ -223,10 +223,10 @@ textarea {
 .workspace-search .search-result-selected > span:first-child { color: rgb(var(--accent-text)); }
 
 .inbox-brand-bar {
-  background: linear-gradient(110deg, rgb(var(--hue-blue) / 0.10), rgb(var(--shell)) 70%);
+  background: rgb(var(--shell));
 }
 
-.accent-follow-up, .thread-follow-up, .inbox-tool-follow-up { --feature-color: var(--hue-clay); }
+.accent-follow-up, .thread-follow-up { --feature-color: var(--hue-clay); }
 .schedule-option {
   @apply min-h-9 rounded-md border border-line bg-panel px-2.5 text-xs font-semibold text-ink hover:bg-hover disabled:opacity-40;
 }
@@ -237,7 +237,6 @@ textarea {
   gap: .5rem;
 }
 
-.inbox-tool.inbox-tool-follow-up,
 .icon-btn.thread-follow-up {
   color: rgb(var(--feature-color));
 }
@@ -260,8 +259,8 @@ textarea {
 }
 
 .inbox-row-active {
-  --row-color: var(--group-color, var(--hue-blue));
-  background: linear-gradient(100deg, rgb(var(--row-color) / 0.16), rgb(var(--row-color) / 0.07)), rgb(var(--panel));
+  --row-color: var(--hue-blue);
+  background: rgb(var(--accent-surface));
 }
 
 .sidebar-selection-marker { background: rgb(var(--row-color, var(--hue-blue))); }
@@ -281,6 +280,15 @@ textarea {
 .inbox-overview-action {
   @apply flex min-h-[70px] w-full items-center gap-3 px-3.5 py-3 text-left transition-colors hover:bg-hover;
 }
+.overview-metric-icon {
+  @apply grid size-10 shrink-0 place-items-center rounded-lg border;
+  color: rgb(var(--overview-color));
+  background: rgb(var(--overview-color) / 0.10);
+  border-color: rgb(var(--overview-color) / 0.22);
+}
+.overview-tone-blue { --overview-color: var(--hue-blue); }
+.overview-tone-teal { --overview-color: var(--hue-teal); }
+.overview-tone-amber { --overview-color: var(--warn); }
 .inbox-action-icon {
   @apply grid size-9 shrink-0 place-items-center rounded-lg;
   background: rgb(var(--feature-color) / 0.15);
@@ -293,7 +301,7 @@ textarea {
 }
 
 .inbox-tool {
-  @apply inline-flex min-h-9 flex-1 items-center justify-center gap-1 rounded-lg px-1 text-xs font-medium text-muted transition-colors hover:bg-hover hover:text-ink;
+  @apply inline-flex min-h-9 min-w-0 items-center justify-center gap-1 rounded-md px-1 text-xs font-medium text-muted transition-colors hover:bg-hover hover:text-ink;
 }
 
 .inbox-tool[aria-current="page"] {

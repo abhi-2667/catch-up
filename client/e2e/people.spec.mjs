@@ -733,6 +733,44 @@ test("large inbox pages retry, search older chats, and open paged-out links", as
   }
 });
 
+test("inbox overview shows live unread chats, private follow-ups and assigned deadlines", async ({ browser, baseURL }) => {
+  const [sender, recipient] = await Promise.all([
+    browser.newContext({ baseURL, serviceWorkers: "block" }),
+    browser.newContext({ baseURL, serviceWorkers: "block" }),
+  ]);
+  try {
+    const a = account("overview_sender"), b = account("overview_reader");
+    await Promise.all([register(sender, baseURL, a), register(recipient, baseURL, b)]);
+    const { user: member } = await (await sender.request.get("/api/users/@" + b.username + "/profile")).json();
+    const headers = { Origin: baseURL };
+    const response = await sender.request.post("/api/channels/group", { headers, data: { name: "Overview planning", memberIds: [member.id] } });
+    await expect(response).toBeOK();
+    const { channel } = await response.json();
+    const [from, to] = await Promise.all([sender.newPage(), recipient.newPage()]);
+    await Promise.all([from.goto("/c/" + channel.id), to.goto("/")]);
+    const main = to.getByRole("main", { name: "Your inbox" });
+    const unread = main.getByRole("region", { name: "Unread chats" });
+    await expect(unread.getByText("You're all caught up.", { exact: false })).toBeVisible();
+    await send(from, "Approve the project proposal");
+    await expect(unread.getByRole("button", { name: /Overview planning.*1 unread message/ })).toBeVisible();
+    const { messages } = await (await sender.request.get("/api/messages/" + channel.id)).json();
+    const message = messages.find((item) => item.content === "Approve the project proposal");
+    await expect(await sender.request.put(`/api/messages/${message.id}/decision`, { headers, data: { marked: true } })).toBeOK();
+    const dueOn = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    await expect(await sender.request.put(`/api/messages/${message.id}/decision-task`, { headers, data: { ownerId: member.id, dueOn } })).toBeOK();
+    const deadlines = main.getByRole("region", { name: "Upcoming deadlines" });
+    await expect(deadlines.getByRole("button", { name: /Approve the project proposal/ })).toBeVisible();
+    await expect(await recipient.request.post("/api/follow-ups", { headers, data: { id: randomUUID(), channelId: channel.id, body: "Ask a private question" } })).toBeOK();
+    await main.getByRole("button", { name: "Refresh inbox overview" }).click();
+    const pending = main.getByRole("region", { name: "Pending follow-ups" });
+    await expect(pending.getByRole("button", { name: /Ask a private question/ })).toBeVisible();
+    await unread.getByRole("button", { name: /Overview planning.*1 unread message/ }).click();
+    await expect(thread(to).getByText("Approve the project proposal", { exact: true })).toBeVisible();
+  } finally {
+    await Promise.all([sender.close(), recipient.close()]);
+  }
+});
+
 test("catch-up digest, decision assignments, and moderation work across accounts", async ({ browser, baseURL }) => {
   test.setTimeout(90_000);
   const [organizer, assignee, moderator] = await Promise.all([

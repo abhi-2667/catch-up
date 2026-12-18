@@ -8,6 +8,7 @@ import { api } from "./api.js";
 import { emitAck } from "./emitAck.js";
 import { reconcileMessages } from "./lib/messageDelivery";
 import { useOutbox } from "./lib/useOutbox.js";
+import { useInboxOverview } from "./lib/useInboxOverview.js";
 import AuthPage from "./components/AuthPage.jsx";
 import AccountEmailPage from "./components/AccountEmailPage.jsx";
 import LandingPage from "./components/LandingPage.jsx";
@@ -118,6 +119,7 @@ function Shell() {
   const [reminders, setReminders] = useState([]);
   const [reminderVersion, setReminderVersion] = useState(0);
   const refreshReminders = useCallback(() => setReminderVersion((value) => value + 1), []);
+  const inboxOverview = useInboxOverview({ userId: user?.id, enabled: !!user && !urlChannelId && !onSettingsRoute && !onModerationRoute, socket, followUpVersion: reminderVersion });
   useEffect(() => {
     if (!user?.id) return;
     let request;
@@ -1396,6 +1398,7 @@ function Shell() {
           onOpenSettings={openSettings}
           onOpenFollowUps={() => openFollowUps()}
           onOpenDigest={() => setDigestOpen(true)}
+          overview={inboxOverview}
           onOpenModeration={() => navigate("/moderation")}
           reminderButton={reminderButton}
           onOpenWorkspaceSearch={() => setPaletteOpen(true)}
@@ -1479,6 +1482,9 @@ function Shell() {
             onFindPeople={() => setComposeOpen(true)}
             onNewGroup={() => setComposeOpen("group")}
             onOpenFollowUps={() => openFollowUps()}
+            overview={inboxOverview}
+            onJump={jumpToMessage}
+            onOpenFollowUp={(noteId) => setFollowUps({ noteId })}
             onOpenDigest={() => setDigestOpen(true)}
           />
         )}

@@ -37,6 +37,7 @@ export const api = {
     method: "PUT", body,
   }),
   catchUpDigest: (day, signal) => req("/api/digest?day=" + encodeURIComponent(day), { signal }),
+  inboxOverview: (day, signal) => req("/api/digest/overview?day=" + encodeURIComponent(day), { signal }),
   moderationReports: ({ status, cursor, signal }) => {
     const params = new URLSearchParams({ status });
     if (cursor) params.set("cursor", cursor);

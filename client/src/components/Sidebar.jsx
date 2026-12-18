@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Search,
   NotebookPen,
+  CalendarDays,
   BookOpenCheck,
   MoreHorizontal,
   ChevronsUpDown,
@@ -87,6 +88,7 @@ export default function Sidebar({
   onOpenSettings,
   onOpenFollowUps,
   onOpenDigest,
+  overview,
   onOpenModeration,
   reminderButton,
   onOpenWorkspaceSearch,
@@ -264,7 +266,7 @@ export default function Sidebar({
         </button>
       </header>
 
-      <nav className="mx-3 mt-3 flex shrink-0 gap-1 sm:mx-4" aria-label="Inbox tools">
+      <nav className="mx-3 mt-3 grid shrink-0 grid-cols-3 gap-1 rounded-lg border border-line bg-app p-1 sm:mx-4" aria-label="Inbox tools">
         <button type="button" onClick={() => { setShowArchived(false); setTab("all"); setQuery(""); onSelect(null); }}
           aria-current={!activeId && !showArchived ? "page" : undefined} className="inbox-tool">
           <Inbox size={16} aria-hidden="true" /> Inbox
@@ -272,13 +274,28 @@ export default function Sidebar({
         <button type="button" onClick={onOpenDigest} className="inbox-tool">
           <BookOpenCheck size={15} aria-hidden="true" /> Catch up
         </button>
-        <button type="button" onClick={onOpenFollowUps} className="inbox-tool inbox-tool-follow-up">
+        <button type="button" onClick={onOpenFollowUps} className="inbox-tool">
           <NotebookPen size={16} aria-hidden="true" /> Follow-ups
         </button>
       </nav>
 
+      {!activeId && !showArchived && overview?.data && (
+        <div className="mx-3 mt-3 grid shrink-0 grid-cols-3 divide-x divide-line overflow-hidden rounded-lg border border-line bg-app md:hidden" aria-label="Inbox attention overview">
+          {[
+            { label: "Unread chats", icon: Inbox, count: overview.data.unread.count, open: onOpenDigest },
+            { label: "Follow-ups", icon: NotebookPen, count: overview.data.pending.count, open: onOpenFollowUps },
+            { label: "Deadlines", icon: CalendarDays, count: overview.data.deadlines.count, open: onOpenDigest },
+          ].map(({ label, icon: Icon, count, open }) => (
+            <button key={label} type="button" onClick={open} className="flex min-w-0 flex-col items-start gap-1 px-3 py-3 text-left hover:bg-hover">
+              <span className="flex items-center gap-2 text-accent-text"><Icon size={15} aria-hidden="true" /><span className="font-display text-lg font-semibold tabular-nums text-ink">{count}</span></span>
+              <span className="text-[11px] text-muted">{label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className="flex shrink-0 items-center justify-between gap-2 px-4 pt-4 sm:px-5">
-        <h1 className="min-w-0 truncate font-display text-xl font-semibold tracking-tight text-ink">
+        <h1 className="min-w-0 truncate font-display text-[18px] font-semibold tracking-tight text-ink">
           {showArchived ? "Archived" : <><span className="md:hidden">Inbox</span><span className="hidden md:inline">Conversations</span></>}
         </h1>
         <button type="button" onClick={onOpenPeople} aria-label="New chat" title="New chat" className="btn-primary min-h-8 shrink-0 gap-1 rounded-md px-2.5 py-1 text-xs">
@@ -288,7 +305,7 @@ export default function Sidebar({
 
       {/* Search */}
       <div className="shrink-0 px-4 pt-3 sm:px-5">
-        <div className="flex h-10 w-full items-center gap-2 rounded-lg border border-line bg-panel px-2.5 transition focus-within:border-accent/70 focus-within:ring-[3px] focus-within:ring-accent/10">
+        <div className="flex h-10 w-full items-center gap-2 rounded-lg border border-line bg-app px-2.5 transition focus-within:border-accent/70 focus-within:ring-[3px] focus-within:ring-accent/10">
           <Search size={15} className="shrink-0 text-muted" />
           <input
             ref={searchRef}
@@ -318,7 +335,7 @@ export default function Sidebar({
 
       {/* Conversation filters */}
       <div className="mx-4 mt-2.5 shrink-0 border-b border-line sm:mx-5" role="group" aria-label="Filter conversations">
-        <div className="flex gap-1">
+        <div className="flex gap-1 pb-1.5">
           {TABS.map(([k, label]) => {
             const on = tab === k;
             const n = counts[k];
@@ -328,8 +345,8 @@ export default function Sidebar({
                 type="button"
                 aria-pressed={on}
                 onClick={() => setTab(k)}
-                className={`relative flex h-9 items-center justify-center gap-1.5 px-2 text-[12px] font-medium transition-colors ${
-                  on ? "text-ink" : "text-muted hover:text-ink"
+                className={`relative flex h-8 items-center justify-center gap-1.5 rounded-md px-2.5 text-[12px] font-medium transition-colors ${
+                  on ? "bg-accent-surface text-accent-text" : "text-muted hover:bg-hover hover:text-ink"
                 }`}
               >
                 {label}
@@ -343,10 +360,6 @@ export default function Sidebar({
                     {n > 99 ? "99+" : n}
                   </span>
                 )}
-                <span
-                  aria-hidden
-                  className={`absolute inset-x-2 bottom-0 h-px rounded-full transition-colors ${on ? "bg-accent" : "bg-transparent"}`}
-                />
               </button>
             );
           })}
@@ -587,7 +600,7 @@ export default function Sidebar({
         ))}
 
         {channelsLoaded && !channelsError && !loadingMore && !moreError && !hasMore && filtered.length === 0 && (showArchived || tab === "groups" || requestChannels.length === 0 || queryText) && (
-          <div className="mx-1 mt-2 rounded-lg border border-line bg-app px-3.5 py-4">
+          <div className="mx-1 mt-2 rounded-lg border border-dashed border-line px-3.5 py-4">
             <p className="text-sm font-semibold text-ink">{query ? "No matches" : showArchived ? "Nothing archived" : "No conversations here"}</p>
             {!query && !showArchived && tab === "all" && (
               <>
