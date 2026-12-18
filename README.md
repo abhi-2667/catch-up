@@ -1,5 +1,9 @@
 # Catch Up
 
+[Live application](https://catch-up-abhi.onrender.com/) · [Automated checks](https://github.com/abhi-2667/catch-up/actions)
+
+The portfolio deployment runs on Render, Neon PostgreSQL and Brevo, with verified email and browser push notifications. The free hosting instance can take about a minute to wake after a period of inactivity.
+
 Catch Up pairs private real-time messaging with a personal follow-up list. Find someone by their full @username, start a conversation, and link your next step to the message that prompted it. The single-service deployment serves a React and Vite client, an Express API, and Socket.IO. Prisma connects it to PostgreSQL. Message sending and reconciliation use TypeScript.
 
 **Reading spots.** Save an exact message as your private reading spot. The inbox’s **Resume reading** section shows chats with spots and how many messages came after each one. They are stored per account, separate from shared pins and read receipts. [Discussion about losing your place in a long WhatsApp chat](https://www.reddit.com/r/whatsapp/comments/10kk4xr)
@@ -56,8 +60,8 @@ Run `npm run demo:seed` while the development server is running. The script crea
 flowchart LR
   Browser["React client"]
   Server["Express and Socket.IO"]
-  Database[("PostgreSQL")]
-  Files[("Persistent upload volume")]
+  Database[("PostgreSQL and stored attachments")]
+  Files[("Optional persistent upload volume")]
   Browser <-->|"REST history and WebSocket events"| Server
   Server <-->|"Prisma transactions"| Database
   Server <-->|"Authorized attachments"| Files
