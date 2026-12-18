@@ -30,6 +30,8 @@ import {
   Download,
   Inbox,
   Paperclip,
+  Bell,
+  Check,
 } from "lucide-react";
 import MessageList, { ReadFooter } from "./MessageList.jsx";
 import ChannelAvatar, { groupHue } from "./ChannelAvatar.jsx";
@@ -42,6 +44,42 @@ import { useFocusTrap } from "../lib/focusTrap.js";
 import { confirmDialog } from "../lib/confirm.js";
 import { toast } from "../lib/toast.js";
 import { afterReadingPoint } from "../lib/readingPoint.js";
+import { formatDueDate, formatReminder, localDay } from "./FollowUpSchedule.jsx";
+
+function FollowUpContextBar({ note, onBack, onDismiss, onUpdate }) {
+  const [busy, setBusy] = useState(false);
+  const [snooze, setSnooze] = useState(false);
+  async function update(change) {
+    if (busy) return;
+    setBusy(true);
+    try { await onUpdate(note.id, change); setSnooze(false); }
+    catch (error) { toast(error.message || "Couldn’t update follow-up.", "error"); }
+    finally { setBusy(false); }
+  }
+  const tomorrow = () => { const date = new Date(); date.setDate(date.getDate() + 1); date.setHours(9, 0, 0, 0); return date.toISOString(); };
+  const dateLabel = note.completedAt ? "Completed" : note.dueOn === localDay() ? "Due today" : note.dueOn ? "Due " + formatDueDate(note.dueOn) : note.remindAt ? formatReminder(note.remindAt) : "Private follow-up";
+  return (
+    <div className="relative flex shrink-0 flex-wrap items-center gap-2 border-b border-warn/25 bg-warn/10 px-3 py-2 sm:px-5" aria-label="Private follow-up context">
+      <button type="button" className="btn-quiet min-h-8 px-2" onClick={onBack}><ArrowLeft size={15} aria-hidden="true" /> Follow-ups</button>
+      <Bell size={16} className="shrink-0 text-warn" aria-hidden="true" />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm font-medium text-ink">{note.body}</p>
+        <p className="truncate text-xs text-muted">{dateLabel}</p>
+      </div>
+      {!note.completedAt && <div className="relative">
+        <button type="button" disabled={busy} className="btn-ghost min-h-8 px-2.5 text-xs" aria-expanded={snooze} onClick={() => setSnooze((open) => !open)}>Snooze</button>
+        {snooze && <div className="menu absolute right-0 top-full z-40 mt-1 w-40">
+          <button type="button" className="menu-item w-full" disabled={busy} onClick={() => update({ remindAt: new Date(Date.now() + 3600000).toISOString() })}>In 1 hour</button>
+          <button type="button" className="menu-item w-full" disabled={busy} onClick={() => update({ remindAt: tomorrow() })}>Tomorrow at 9 AM</button>
+        </div>}
+      </div>}
+      <button type="button" className="btn-primary min-h-8 px-2.5 text-xs" disabled={busy} onClick={() => update({ done: !note.completedAt })}>
+        <Check size={14} aria-hidden="true" /> {note.completedAt ? "Reopen" : "Mark done"}
+      </button>
+      <button type="button" className="icon-btn-sm" aria-label="Dismiss follow-up context" onClick={onDismiss}><X size={15} /></button>
+    </div>
+  );
+}
 
 export default function ChatView({
   channel,
@@ -53,6 +91,11 @@ export default function ChatView({
   loadingNewer,
   onLoadNewer,
   jumpId,
+  followUpContext,
+  onBackToFollowUps,
+  onDismissFollowUp,
+  onUpdateFollowUp,
+  onUpdateDecision,
   onJumpToMessage,
   unreadAnchor,
   meId,
@@ -390,7 +433,7 @@ export default function ChatView({
                 <Avatar user={peer ?? { username: channel.name }} online={online} size={38} />
               )}
               <div className="min-w-0">
-                <h2 className="truncate font-display text-[17px] font-semibold tracking-tight text-ink sm:text-[19px]">{channel.name}</h2>
+                <h2 className="truncate font-display text-[17px] font-semibold tracking-tight text-ink sm:text-[19px]">{channel.isGroup ? channel.name : `@${peer?.username ?? channel.name}`}</h2>
                 <p className="truncate text-xs text-muted">
                   {typingUsers.length ? (
                     <span className="text-accent-text">{typingUsers.length <= 2 ? typingUsers.join(" and ") : typingUsers.length + " people"} typing…</span>
@@ -420,6 +463,9 @@ export default function ChatView({
             </button>
           </div>
         </header>
+
+        {followUpContext && <FollowUpContextBar key={followUpContext.id} note={followUpContext}
+          onBack={onBackToFollowUps} onDismiss={onDismissFollowUp} onUpdate={onUpdateFollowUp} />}
 
         {/* In-chat search banner */}
         {showSearch && (
@@ -554,6 +600,7 @@ export default function ChatView({
             matchIds={matchIds}
             activeMatchId={activeMatchId}
             highlightId={jumpId}
+            followUpMessageId={followUpContext?.messageId}
             unreadAnchor={anchorVisible}
             hasMoreBefore={!!pageInfo.hasMore}
             loadingOlder={!!loadingOlder}
@@ -579,6 +626,7 @@ export default function ChatView({
             canPin={canPin}
             onMarkDecision={channel.isGroup ? (messageId, marked) =>
               api.markDecision(messageId, marked).catch((error) => toast(error.message, "error")) : undefined}
+            onUpdateDecision={channel.isGroup ? onUpdateDecision : undefined}
             onTogglePin={onTogglePin}
             onReport={onReport}
             onFollowUp={channel.isRequest ? undefined : (messageId) => onFollowUp(channel.id, messageId)}

@@ -35,7 +35,7 @@ function ownerScope(ownerId) {
 
 const select = {
   id: true, channelId: true, messageId: true, body: true, dueOn: true, remindAt: true, completedAt: true, createdAt: true,
-  message: { select: { isDeleted: true } },
+  message: { select: { isDeleted: true, content: true, attachment: { select: { name: true } }, poll: { select: { question: true } } } },
 };
 
 function serialize({ message, dueOn, ...note }) {
@@ -43,6 +43,7 @@ function serialize({ message, dueOn, ...note }) {
     ...note,
     dueOn: dueOn?.toISOString().slice(0, 10) ?? null,
     messageId: message && !message.isDeleted ? note.messageId : null,
+    sourcePreview: message && !message.isDeleted ? (message.content || message.attachment?.name || message.poll?.question || "").slice(0, 160) : null,
   };
 }
 

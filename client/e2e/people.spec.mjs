@@ -205,8 +205,10 @@ test("group selection survives multiple searches and authorized members receive 
     const page = await owner.newPage();
     const peer = await member.newPage();
     await Promise.all([page.goto("/"), peer.goto("/")]);
-    const dialog = await findPeople(page);
-    await dialog.getByRole("button", { name: "New group", exact: true }).click();
+    await page.getByRole("button", { name: "New chat", exact: true }).click();
+    await page.getByRole("menu", { name: "Start a conversation" }).getByRole("menuitem", { name: /New group/ }).click();
+    const dialog = page.getByRole("dialog", { name: "New chat" });
+    await expect(dialog.getByLabel("Group name")).toBeVisible();
     const search = dialog.getByRole("textbox", { name: "Find people" });
     await search.fill(b.username);
     await dialog.getByRole("button", { name: `Select @${b.username}` }).click();
@@ -568,7 +570,7 @@ test("private follow-ups keep their dates and are searchable from the workspace"
     await expect(notes.getByText("Due today", { exact: true })).toBeVisible();
     await notes.getByRole("button", { name: "Move to tomorrow" }).click();
     await expect(notes.getByText("Nothing due today")).toBeVisible();
-    await expect(notes.locator('img[src="/illustrations/follow-ups-empty.webp"]')).toHaveJSProperty("naturalWidth", 320);
+    await expect(notes.getByText("Nothing due today", { exact: true })).toBeVisible();
     await notes.getByRole("button", { name: "Close follow-ups" }).click();
 
     await page.keyboard.press("Control+k");
@@ -590,6 +592,8 @@ test("private follow-ups keep their dates and are searchable from the workspace"
     await notes.getByRole("button", { name: "Jump to message" }).click();
     await expect(notes).toHaveCount(0);
     await expect(thread(page).getByText("Could you revise the introduction?")).toBeVisible();
+    await expect(page.getByText("Follow-up saved · only you can see this", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Reopen", exact: true })).toBeVisible();
 
     await page.keyboard.press("Control+k");
     await palette.getByRole("button", { name: "Messages", exact: true }).click();

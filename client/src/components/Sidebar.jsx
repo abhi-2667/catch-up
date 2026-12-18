@@ -10,6 +10,7 @@ import {
   Plus,
   Link2,
   UserRound,
+  Users,
   LogOut,
   X,
   Check,
@@ -99,6 +100,9 @@ export default function Sidebar({
   const [dark, setDark] = useState(() => isDark());
   const [tab, setTab] = useState("all");
   const [profileMenu, setProfileMenu] = useState(false);
+  const [newChatMenu, setNewChatMenu] = useState(false);
+  const newChatMenuRef = useRef(null);
+  const newChatButtonRef = useRef(null);
   const [query, setQuery] = useState("");
   const [msgResults, setMsgResults] = useState([]);
   const [msgSearching, setMsgSearching] = useState(false);
@@ -117,9 +121,14 @@ export default function Sidebar({
   const hasMore = scoped ? !!scopedInbox.cursor : hasMoreChannels;
   const loadMore = scoped ? scopedInbox.loadMore : onLoadOlder;
   useEffect(() => {
+    if (newChatMenu) newChatMenuRef.current?.querySelector('[role="menuitem"]')?.focus();
+  }, [newChatMenu]);
+
+  useEffect(() => {
     function onKey(e) {
       if (e.key === "Escape") {
         setProfileMenu(false);
+        setNewChatMenu(false);
       }
     }
     window.addEventListener("keydown", onKey);
@@ -161,16 +170,7 @@ export default function Sidebar({
   const conversationChannels = useMemo(() => activeChannels.filter((c) => !c.isRequest), [activeChannels]);
   const readingQueue = conversationChannels.filter((channel) => channel.readingPoint);
 
-  const sumUnread = (list) => list.reduce((n, c) => n + (c.unread ?? 0), 0);
-  const counts = useMemo(
-    () => ({
-      all: sumUnread(conversationChannels),
-      dms: sumUnread(conversationChannels.filter((c) => !c.isGroup)),
-      groups: sumUnread(conversationChannels.filter((c) => c.isGroup)),
-      unread: sumUnread(activeChannels),
-    }),
-    [activeChannels, conversationChannels]
-  );
+  const totalUnread = activeChannels.reduce((sum, channel) => sum + (channel.unread ?? 0), 0);
 
   const channelById = useMemo(() => new Map(channels.map((c) => [c.id, c])), [channels]);
   const filtered = useMemo(() => {
@@ -257,13 +257,36 @@ export default function Sidebar({
 
   return (
     <aside className="flex h-full min-h-0 flex-col bg-shell" aria-label="Inbox">
-      <header className="inbox-brand-bar flex h-[60px] shrink-0 items-center justify-between border-b border-line px-4 sm:px-5">
+      <header className="inbox-brand-bar relative z-20 flex h-[60px] shrink-0 items-center justify-between gap-1 px-3 sm:px-4">
         <button type="button" onClick={() => onSelect(null)} aria-label="Show inbox" className="rounded-md">
           <Brand />
         </button>
-        <button type="button" onClick={onOpenWorkspaceSearch} className="icon-btn" aria-label="Search workspace" title="Search workspace (Ctrl+K / Cmd+K)">
-          <Search size={18} aria-hidden="true" />
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          <button type="button" onClick={onOpenWorkspaceSearch} className="icon-btn-sm" aria-label="Search workspace" title="Search workspace (Ctrl+K / Cmd+K)"><Search size={16} aria-hidden="true" /></button>
+          <button ref={newChatButtonRef} type="button" onClick={() => setNewChatMenu((open) => !open)} aria-label="New chat" title="New chat" aria-haspopup="menu" aria-expanded={newChatMenu} className="inline-flex min-h-8 items-center gap-1 rounded-lg bg-accent-surface px-2.5 text-xs font-semibold text-accent-text hover:bg-hover"><Plus size={14} aria-hidden="true" /> New chat</button>
+        </div>
+        {newChatMenu && <>
+          <div className="fixed inset-0 z-30" onClick={() => setNewChatMenu(false)} aria-hidden="true" />
+          <div ref={newChatMenuRef} role="menu" aria-label="Start a conversation" className="menu absolute inset-x-3 top-[54px] z-40 p-1.5 shadow-xl"
+            onKeyDown={(event) => {
+              if (event.key === "Escape") { event.preventDefault(); setNewChatMenu(false); newChatButtonRef.current?.focus(); }
+              if (["ArrowDown", "ArrowUp"].includes(event.key)) {
+                event.preventDefault();
+                const items = [...event.currentTarget.querySelectorAll('[role="menuitem"]')];
+                const index = items.indexOf(document.activeElement);
+                items[(index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+              }
+            }}>
+            <button role="menuitem" type="button" onClick={() => { setNewChatMenu(false); onOpenPeople("direct"); }} className="menu-item w-full gap-3 p-2.5">
+              <span className="overview-metric-icon overview-tone-blue"><UserRound size={17} aria-hidden="true" /></span>
+              <span><span className="block text-sm font-medium text-ink">Message someone</span><span className="block text-xs text-muted">Find them by exact @username</span></span>
+            </button>
+            <button role="menuitem" type="button" onClick={() => { setNewChatMenu(false); onOpenPeople("group"); }} className="menu-item w-full gap-3 p-2.5">
+              <span className="overview-metric-icon overview-tone-teal"><Users size={17} aria-hidden="true" /></span>
+              <span><span className="block text-sm font-medium text-ink">New group</span><span className="block text-xs text-muted">Chat with several people</span></span>
+            </button>
+          </div>
+        </>}
       </header>
 
       <nav className="mx-3 mt-3 grid shrink-0 grid-cols-3 gap-1 rounded-lg border border-line bg-app p-1 sm:mx-4" aria-label="Inbox tools">
@@ -294,13 +317,10 @@ export default function Sidebar({
         </div>
       )}
 
-      <div className="flex shrink-0 items-center justify-between gap-2 px-4 pt-4 sm:px-5">
+      <div className="flex shrink-0 items-center justify-between gap-2 px-4 pt-3 sm:px-5 md:hidden">
         <h1 className="min-w-0 truncate font-display text-[18px] font-semibold tracking-tight text-ink">
-          {showArchived ? "Archived" : <><span className="md:hidden">Inbox</span><span className="hidden md:inline">Conversations</span></>}
+          {showArchived ? "Archived" : "Inbox"}
         </h1>
-        <button type="button" onClick={onOpenPeople} aria-label="New chat" title="New chat" className="btn-primary min-h-8 shrink-0 gap-1 rounded-md px-2.5 py-1 text-xs">
-          <Plus size={15} aria-hidden="true" /> New chat
-        </button>
       </div>
 
       {/* Search */}
@@ -319,7 +339,9 @@ export default function Sidebar({
             aria-label="Search conversations and messages"
             className="h-full w-full min-w-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-muted/60"
           />
-          {!query && <kbd className="kbd shrink-0" title="Press / to search">/</kbd>}
+          {!showArchived && <select aria-label="Filter conversations" value={tab} onChange={(event) => setTab(event.target.value)} className="max-w-[75px] shrink-0 rounded-md bg-raised px-1.5 py-1 text-xs font-medium text-ink">
+            {TABS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </select>}
           {query && (
             <button
               type="button"
@@ -330,39 +352,6 @@ export default function Sidebar({
               <X size={13} />
             </button>
           )}
-        </div>
-      </div>
-
-      {/* Conversation filters */}
-      <div className="mx-4 mt-2.5 shrink-0 border-b border-line sm:mx-5" role="group" aria-label="Filter conversations">
-        <div className="flex gap-1 pb-1.5">
-          {TABS.map(([k, label]) => {
-            const on = tab === k;
-            const n = counts[k];
-            return (
-              <button
-                key={k}
-                type="button"
-                aria-pressed={on}
-                onClick={() => setTab(k)}
-                className={`relative flex h-8 items-center justify-center gap-1.5 rounded-md px-2.5 text-[12px] font-medium transition-colors ${
-                  on ? "bg-accent-surface text-accent-text" : "text-muted hover:bg-hover hover:text-ink"
-                }`}
-              >
-                {label}
-                {n > 0 && (
-                  <span
-                    title={`${n} unread in ${hasMoreChannels ? "loaded " : ""}${label.toLowerCase()} chats`}
-                    className={`rounded-full px-1.5 py-px font-mono text-[9px] font-medium tabular-nums ${
-                      on ? "bg-accent text-on-accent" : "bg-raised text-muted"
-                    }`}
-                  >
-                    {n > 99 ? "99+" : n}
-                  </span>
-                )}
-              </button>
-            );
-          })}
         </div>
       </div>
 
@@ -441,7 +430,7 @@ export default function Sidebar({
                 >
                   <Avatar user={c.peer} size={30} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[12px] font-semibold text-ink">{c.name}</span>
+                    <span className="block truncate text-[12px] font-semibold text-ink">{c.isGroup ? c.name : `@${c.peer?.username ?? c.name}`}</span>
                     <span className="block truncate text-[11px] text-muted">
                       {c.lastMessage?.content || "Sent you messages"}
                     </span>
@@ -458,7 +447,7 @@ export default function Sidebar({
         )}
 
         {!showArchived && !query && tab === "all" && readingQueue.length > 0 && (
-          <section className="reading-queue mb-3 rounded-lg border p-1.5" aria-label="Resume reading">
+          <section className="reading-queue mb-3 rounded-lg border p-1.5 md:hidden" aria-label="Resume reading">
             <h2 className="px-2 py-1 text-xs font-semibold">Resume reading</h2>
             {readingQueue.map((channel) => (
               <button key={channel.id} type="button" className="flex min-h-10 w-full items-center gap-2 rounded-md px-2 text-left hover:bg-hover"
@@ -473,16 +462,9 @@ export default function Sidebar({
           </section>
         )}
 
-        {(tab === "all" && !showArchived && !query
-          ? [
-              { label: "Direct messages", rows: filtered.filter((channel) => !channel.isGroup) },
-              { label: "Groups", rows: filtered.filter((channel) => channel.isGroup) },
-            ]
-          : [{ label: "", rows: filtered }]
-        ).map(({ label, rows }) => rows.length > 0 && (
-          <section key={label} aria-label={label || undefined} className="mb-3">
-            {label && <h2 className="mb-1 px-2 pt-1.5 text-xs font-semibold text-muted">{label}</h2>}
-            {rows.map((c) => {
+        {filtered.length > 0 && (
+          <section className="mb-3" aria-label="Chat list">
+            {filtered.map((c) => {
               const active = c.id === activeId;
               const typers = typingByChannel[c.id] ?? [];
               const hasUnread = (c.unread ?? 0) > 0;
@@ -494,14 +476,14 @@ export default function Sidebar({
                 <div key={c.id} className="group relative">
                 <button
                   type="button"
-                  onClick={() => onSelect(c.id)}
+                  onClick={() => hasUnread && c.firstUnreadId ? onJumpToMessage(c.id, c.firstUnreadId) : onSelect(c.id)}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     setCtxMenu({ channelId: c.id, x: e.clientX, y: e.clientY });
                   }}
                   aria-current={active ? "true" : undefined}
                   data-group-hue={c.isGroup ? groupHue(c) : undefined}
-                  className={`relative flex min-h-[59px] w-full items-center gap-2.5 rounded-lg py-2 pl-2 pr-10 text-left transition-colors ${
+                  className={`relative flex min-h-[64px] w-full items-center gap-2.5 rounded-xl py-2 pl-2 pr-10 text-left transition-colors ${
                     active ? "inbox-row-active" : "hover:bg-hover"
                   }`}
                 >
@@ -510,12 +492,12 @@ export default function Sidebar({
                   )}
 
                   {c.isGroup ? (
-                    <ChannelAvatar channel={c} size={38} />
+                    <ChannelAvatar channel={c} size={40} />
                   ) : (
                     <Avatar
                       user={c.peer ?? { username: c.name }}
                       online={isOnline(c)}
-                      size={38}
+                      size={40}
                       ringClass={active ? "ring-1 ring-accent/30" : "ring-1 ring-line"}
                     />
                   )}
@@ -527,7 +509,7 @@ export default function Sidebar({
                           active || hasUnread ? "font-semibold text-ink" : "font-medium text-ink/85"
                         }`}
                       >
-                        <span className="truncate">{c.name}</span>
+                        <span className="truncate">{c.isGroup ? c.name : `@${c.peer?.username ?? c.name}`}</span>
                         {c.muted && <VolumeX size={11} className="shrink-0 text-muted" aria-label="Muted" />}
                         {c.pins > 0 && <Pin size={10} className="shrink-0 text-muted" aria-label="Has pinned messages" />}
                       </span>
@@ -597,10 +579,11 @@ export default function Sidebar({
               );
             })}
           </section>
-        ))}
+        )}
 
         {channelsLoaded && !channelsError && !loadingMore && !moreError && !hasMore && filtered.length === 0 && (showArchived || tab === "groups" || requestChannels.length === 0 || queryText) && (
-          <div className="mx-1 mt-2 rounded-lg border border-dashed border-line px-3.5 py-4">
+          <div className="mx-1 flex min-h-[180px] flex-col items-center justify-center px-3.5 py-5 text-center">
+            <span className="mb-3 grid size-10 place-items-center rounded-xl bg-panel text-accent-text"><Inbox size={20} strokeWidth={1.7} aria-hidden="true" /></span>
             <p className="text-sm font-semibold text-ink">{query ? "No matches" : showArchived ? "Nothing archived" : "No conversations here"}</p>
             {!query && !showArchived && tab === "all" && (
               <>
@@ -718,7 +701,7 @@ export default function Sidebar({
               aria-label={showArchived ? "Back to inbox" : "Archived conversations"} aria-pressed={showArchived}>
               {showArchived ? <ArrowLeft size={16} /> : <Archive size={17} />}
           </button>
-          {counts.unread > 0 && <button type="button" className="icon-btn" onClick={onMarkAllRead} aria-label="Mark all conversations as read" title="Mark all as read">
+          {totalUnread > 0 && <button type="button" className="icon-btn" onClick={onMarkAllRead} aria-label="Mark all conversations as read" title="Mark all as read">
             <CheckCheck size={17} />
           </button>}
         </div>

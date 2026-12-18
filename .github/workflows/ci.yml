@@ -46,6 +46,8 @@ jobs:
           UPLOAD_STORAGE: database
       - run: npm --prefix client run typecheck
       - run: npm --prefix client run build
+        env:
+          NODE_ENV: production
       - run: npm --prefix client exec -- playwright install --with-deps chromium
       - run: npm --prefix client run test:e2e
         env:

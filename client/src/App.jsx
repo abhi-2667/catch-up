@@ -114,6 +114,7 @@ function Shell() {
   // keyboard reference ("?" anywhere)
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [followUps, setFollowUps] = useState(null);
+  const [followUpContext, setFollowUpContext] = useState(null);
   const [digestOpen, setDigestOpen] = useState(false);
   const [reportMessageId, setReportMessageId] = useState(null);
   const [reminders, setReminders] = useState([]);
@@ -470,7 +471,16 @@ function Shell() {
   // navigate to a conversation (null → home). Declared up here because the
   // socket-wiring effect below lists it in its dependency array, which is
   // evaluated during render — a later `const` would hit the temporal dead zone.
-  const selectChannel = useCallback((id) => navigate(id ? `/c/${id}` : "/"), [navigate]);
+  const selectChannel = useCallback((id) => {
+    setFollowUpContext(null);
+    navigate(id ? `/c/${id}` : "/");
+  }, [navigate]);
+  const applyDecision = useCallback(({ id, channelId, decisionAt, decisionById, decisionOwnerId, decisionDueOn, decisionCompletedAt }) => {
+    setMessagesByChannel((previous) => ({ ...previous,
+      [channelId]: (previous[channelId] ?? []).map((message) =>
+        message.id === id ? { ...message, decisionAt, decisionById, decisionOwnerId, decisionDueOn, decisionCompletedAt } : message),
+    }));
+  }, []);
 
   // socket event wiring
   useEffect(() => {
@@ -716,13 +726,6 @@ function Shell() {
     };
 
     const onUpdated = (msg) => applyUpdated(msg);
-    const onDecision = ({ id, channelId, decisionAt, decisionById, decisionOwnerId, decisionDueOn, decisionCompletedAt }) => {
-      setMessagesByChannel((previous) => ({
-        ...previous,
-        [channelId]: (previous[channelId] ?? []).map((message) =>
-          message.id === id ? { ...message, decisionAt, decisionById, decisionOwnerId, decisionDueOn, decisionCompletedAt } : message),
-      }));
-    };
 
     const onDeleted = ({ id, channelId, message }) => {
       setChannels((previous) => previous.map((channel) =>
@@ -777,7 +780,7 @@ function Shell() {
     socket.on("message:pin", onPin);
     socket.on("message_updated", onUpdated);
     socket.on("message_deleted", onDeleted);
-    socket.on("message:decision", onDecision);
+    socket.on("message:decision", applyDecision);
     socket.on("reaction_updated", onReaction);
     socket.on("poll_updated", onPoll);
     socket.on("typing", onTyping);
@@ -794,7 +797,7 @@ function Shell() {
       socket.off("message:pin", onPin);
       socket.off("message_updated", onUpdated);
       socket.off("message_deleted", onDeleted);
-      socket.off("message:decision", onDecision);
+      socket.off("message:decision", applyDecision);
       socket.off("reaction_updated", onReaction);
       socket.off("poll_updated", onPoll);
       socket.off("typing", onTyping);
@@ -805,7 +808,7 @@ function Shell() {
       socket.off("channel:removed", onChannelRemoved);
       socket.off("connect", onConnect);
     };
-  }, [socket, user?.id, refreshChannels, fetchChannel, selectChannel, applyReadingPoint]);
+  }, [socket, user?.id, refreshChannels, fetchChannel, selectChannel, applyReadingPoint, applyDecision]);
 
   // A notification click while this window is already open reaches us via
   // the service worker's postMessage (the SW can't navigate the page itself).
@@ -1402,7 +1405,7 @@ function Shell() {
           onOpenModeration={() => navigate("/moderation")}
           reminderButton={reminderButton}
           onOpenWorkspaceSearch={() => setPaletteOpen(true)}
-          onOpenPeople={() => setComposeOpen(true)}
+          onOpenPeople={(mode) => setComposeOpen(mode === "group" ? "group" : true)}
           onOpenShortcuts={() => setShortcutsOpen(true)}
         />
       </div>
@@ -1434,6 +1437,18 @@ function Shell() {
           loadingNewer={!!loadingNewer[activeId]}
           onLoadNewer={loadNewer}
           jumpId={jumpId}
+          followUpContext={followUpContext?.ownerId === user.id && followUpContext.channelId === active.id ? followUpContext : null}
+          onBackToFollowUps={() => { selectChannel(null); setFollowUps({ noteId: followUpContext?.id }); }}
+          onDismissFollowUp={() => setFollowUpContext(null)}
+          onUpdateFollowUp={async (id, change) => {
+            const { note } = await api.updateFollowUp(id, change);
+            setFollowUpContext((current) => current?.id === id && current.ownerId === user.id ? { ...note, ownerId: user.id } : current);
+            refreshReminders();
+          }}
+          onUpdateDecision={async (id, change) => {
+            const { decision } = await api.updateDecisionTask(id, change);
+            applyDecision(decision);
+          }}
           onJumpToMessage={jumpToMessage}
           unreadAnchor={unreadAnchor && unreadAnchor.channelId === activeId ? unreadAnchor : null}
           onOpenImage={openLightbox}
@@ -1560,10 +1575,11 @@ function Shell() {
           channels={channels}
           onClose={() => setFollowUps(null)}
           onChange={refreshReminders}
-          onOpenSource={(channelId, messageId) => {
+          onOpenSource={(channelId, messageId, note) => {
             setFollowUps(null);
             if (messageId) jumpToMessage(channelId, messageId);
             else selectChannel(channelId);
+            if (note) setFollowUpContext({ ...note, ownerId: user.id });
           }}
         />
       )}

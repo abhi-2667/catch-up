@@ -30,6 +30,7 @@ export default function MessageList({
   matchIds = [],
   activeMatchId = null,
   highlightId = null,
+  followUpMessageId = null,
   unreadAnchor = null,
   hasMoreBefore = false,
   loadingOlder = false,
@@ -50,6 +51,7 @@ export default function MessageList({
   canPin = false,
   onTogglePin,
   onMarkDecision,
+  onUpdateDecision,
   onReport,
   onFollowUp,
   readingMessageId,
@@ -240,13 +242,16 @@ export default function MessageList({
             lastTime = new Date(m.createdAt).getTime();
             const isMatch = matchSet.has(m.id);
             const isActiveMatch = activeMatchId === m.id;
+            const isFollowUpSource = followUpMessageId === m.id && !m.isDeleted;
 
             return (
               <div
                 key={m.id}
                 id={`msg-${m.id}`}
                 className={`${grouped ? "mt-0.5" : "mt-3"} first:mt-0 scroll-mt-16 rounded-xl transition-shadow ${
-                  isActiveMatch
+                  isFollowUpSource || highlightId === m.id
+                    ? "ring-1 ring-accent/65 bg-accent-surface/50 px-2 py-2"
+                    : isActiveMatch
                     ? "ring-2 ring-accent/60 ring-offset-2 ring-offset-app"
                     : isMatch
                       ? "ring-1 ring-accent/30"
@@ -267,7 +272,7 @@ export default function MessageList({
                   <div className="my-3.5 flex items-center gap-3">
                     <span className="h-px flex-1 bg-accent/35" />
                     <span className="shrink-0 text-xs font-medium text-accent-text">
-                      New messages
+                      {unreadAnchor.count ? `${unreadAnchor.count} new ${unreadAnchor.count === 1 ? "message" : "messages"}` : "New messages"}
                     </span>
                     <span className="h-px flex-1 bg-accent/35" />
                   </div>
@@ -293,6 +298,7 @@ export default function MessageList({
                   canPin={canPin}
                   onTogglePin={onTogglePin}
                   onMarkDecision={onMarkDecision}
+                  onUpdateDecision={onUpdateDecision}
                   onReport={onReport}
                   onFollowUp={onFollowUp}
                   isReadingPoint={m.id === readingMessageId}
@@ -300,6 +306,7 @@ export default function MessageList({
                   onVotePoll={onVotePoll}
                   onClosePoll={onClosePoll}
                 />
+                {isFollowUpSource && <p className="mt-1 px-2 text-xs font-medium text-warn">Follow-up saved · only you can see this</p>}
               </div>
             );
           })}

@@ -1,5 +1,5 @@
-import { UsersRound } from "lucide-react";
 import { api } from "../api.js";
+import { initialsOf } from "./Avatar.jsx";
 
 const groupHues = ["teal", "lilac", "clay", "blue", "sage", "rose"];
 
@@ -32,7 +32,7 @@ export default function ChannelAvatar({ channel, size = 44 }) {
       data-group-hue={groupHue(channel)}
       aria-hidden
     >
-      <UsersRound size={size >= 40 ? 20 : 16} strokeWidth={1.9} />
+      <span className="font-display font-semibold" style={{ fontSize: Math.max(11, size * 0.36) }}>{initialsOf(channel?.name) || "G"}</span>
     </span>
   );
 }

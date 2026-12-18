@@ -28,11 +28,12 @@ router.get("/overview", validate({ query }), async (req, res) => {
     decisionOwnerId: userId, decisionCompletedAt: null, decisionDueOn: { lte: nextWeek },
   };
   const limit = 5;
-  const [unread, pendingCount, pending, deadlineCount, deadlines] = await prisma.$transaction([
+  const [unread, pendingCount, pending, deadlineCount, deadlines, reading, recentDecisions] = await prisma.$transaction([
     prisma.$queryRaw`
       SELECT c."id" AS "channelId", c."isGroup",
         COALESCE(c."name", peer."username", 'Direct message') AS name,
-        unread."id" AS "messageId", unread.amount AS count, COUNT(*) OVER ()::integer AS total
+        unread."id" AS "messageId", unread.content AS preview, unread.amount AS count,
+        COUNT(*) OVER ()::integer AS total, SUM(unread.amount) OVER ()::integer AS "messageCount"
       FROM "ChannelMember" member
       JOIN "Channel" c ON c."id" = member."channelId"
       LEFT JOIN LATERAL (
@@ -41,7 +42,7 @@ router.get("/overview", validate({ query }), async (req, res) => {
         LIMIT 1
       ) peer ON true
       JOIN LATERAL (
-        SELECT m."id", COUNT(*) OVER ()::integer AS amount, MAX(m."createdAt") OVER () AS latest
+        SELECT m."id", m.content, COUNT(*) OVER ()::integer AS amount, MAX(m."createdAt") OVER () AS latest
         FROM "Message" m WHERE m."channelId" = c."id" AND m."senderId" <> ${userId} AND NOT m."isDeleted"
           AND NOT EXISTS (SELECT 1 FROM "MessageReceipt" r WHERE r."messageId" = m."id" AND r."userId" = ${userId})
         ORDER BY m."sequence" LIMIT 1
@@ -61,14 +62,33 @@ router.get("/overview", validate({ query }), async (req, res) => {
       orderBy: [{ decisionDueOn: "asc" }, { decisionAt: "desc" }, { id: "desc" }],
       select: { ...decisionSelect, channel: { select: { name: true } } },
     }),
+    prisma.channelMember.findMany({ where: { userId, hiddenAt: null, archived: false,
+      channel: memberScope(userId), readingMessage: { isDeleted: false } }, take: limit,
+      orderBy: [{ readingMessage: { createdAt: "desc" } }, { id: "desc" }],
+      select: { channelId: true, readingMessage: { select: { id: true, sequence: true } },
+        channel: { select: { name: true, isGroup: true, lastMessageSequence: true,
+          members: { where: { userId: { not: userId } }, take: 1, select: { user: { select: { username: true } } } } } } },
+    }),
+    prisma.message.findMany({ where: { channel: decisionMembership(userId), isDeleted: false, decisionAt: { not: null },
+      OR: [{ decisionOwnerId: null }, { decisionOwnerId: { not: userId } }, { decisionCompletedAt: { not: null } }] },
+      take: limit, orderBy: [{ decisionAt: "desc" }, { id: "desc" }],
+      select: { ...decisionSelect, channel: { select: { name: true } } },
+    }),
   ], { isolationLevel: "RepeatableRead" });
   res.json({
-    unread: { count: unread[0]?.total ?? 0, items: unread.map(({ total: _total, ...item }) => item) },
+    unread: { count: unread[0]?.total ?? 0, messageCount: unread[0]?.messageCount ?? 0,
+      items: unread.map(({ total: _total, messageCount: _messageCount, ...item }) => item) },
     pending: { count: pendingCount, items: pending.map(({ channel, ...note }) => ({
       ...note, dueOn: note.dueOn?.toISOString().slice(0, 10) ?? null,
       channelName: channel.isGroup ? channel.name : channel.members[0]?.user.username ?? "Direct message",
     })) },
-    deadlines: { count: deadlineCount, items: deadlines }, day, limit,
+    deadlines: { count: deadlineCount, items: deadlines },
+    reading: reading.map(({ channel, readingMessage, channelId }) => ({
+      channelId, messageId: readingMessage.id, isGroup: channel.isGroup,
+      name: channel.isGroup ? channel.name : channel.members[0]?.user.username ?? "Direct message",
+      count: Math.max(0, channel.lastMessageSequence - readingMessage.sequence),
+    })),
+    recentDecisions, day, limit,
   });
 });
 

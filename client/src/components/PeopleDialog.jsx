@@ -90,7 +90,7 @@ export default function PeopleDialog({
     <div
       role="dialog"
       aria-modal="true"
-      aria-labelledby="people-heading"
+      aria-label={inviting ? "Add people" : "New chat"}
       className="fixed inset-0 z-[65] grid place-items-center bg-black/55 p-3 sm:p-5"
       onClick={() => !busy && onClose()}
       onKeyDown={(event) => {
@@ -102,15 +102,16 @@ export default function PeopleDialog({
     >
       <div
         ref={dialog}
-        className="dialog-panel flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-xl"
+        className="dialog-panel flex max-h-[90dvh] w-full max-w-[460px] flex-col overflow-hidden rounded-2xl"
         onClick={(event) => event.stopPropagation()}
         aria-busy={busy}
       >
         <header className="flex items-start justify-between gap-3 px-5 pb-3 pt-4">
           <div>
             <h2 id="people-heading" className="mt-1 font-display text-[24px] leading-none tracking-[-0.015em] text-ink">
-              {inviting ? "Add people" : "New chat"}
+              {inviting ? "Add people" : mode === "group" ? "New group" : "New chat"}
             </h2>
+            <p className="mt-2 text-sm leading-relaxed text-muted">{mode === "group" ? (inviting ? "Invite people by their exact @username." : "Name your group, then add people by their exact @username.") : "Find someone using their full @username."}</p>
           </div>
           <button type="button" className="icon-btn-sm" aria-label="Close" onClick={onClose} disabled={busy}><X size={16} /></button>
         </header>
@@ -138,6 +139,10 @@ export default function PeopleDialog({
         </div>}
 
         <div className="slim-scroll min-h-0 overflow-y-auto px-5 py-4">
+          {!inviting && mode === "group" && <label className="mb-4 block text-sm font-medium text-ink">
+            Group name
+            <input form="create-group-form" className="field mt-2 min-h-10" value={groupName} onChange={(event) => setGroupName(event.target.value)} placeholder="Weekend plans" maxLength={60} required disabled={busy} />
+          </label>}
           <label className="eyebrow block" htmlFor="find-people-input">Find people</label>
           <div className="mt-1.5 flex items-center gap-2.5 rounded-lg border border-line bg-app px-3 transition focus-within:border-accent focus-within:ring-[3px] focus-within:ring-accent/15">
             <Search className="shrink-0 text-muted" size={15} aria-hidden="true" />
@@ -160,8 +165,8 @@ export default function PeopleDialog({
             <ul aria-label="Selected people" className="mt-3 flex flex-wrap gap-1.5">
               {selected.map((user) => (
                 <li key={user.id}>
-                  <button type="button" aria-label={`Remove @${user.username}`} disabled={busy} onClick={() => togglePerson(user)} className="flex items-center gap-2 rounded-md border border-line bg-raised px-2.5 py-1.5 text-xs text-ink">
-                    @{user.username} <X size={13} aria-hidden="true" />
+                  <button type="button" aria-label={`Remove @${user.username}`} disabled={busy} onClick={() => togglePerson(user)} className="flex items-center gap-2 rounded-full border border-line bg-raised px-2 py-1 text-xs text-ink">
+                    <Avatar user={user} size={20} /> @{user.username} <X size={13} aria-hidden="true" />
                   </button>
                 </li>
               ))}
@@ -201,8 +206,8 @@ export default function PeopleDialog({
                         {mode === "direct" ? (
                           <MessageSquare size={15} aria-hidden="true" className="text-muted" />
                         ) : (
-                          <span className={`grid size-[18px] place-items-center rounded border ${picked ? "border-accent bg-accent text-on-accent" : "border-line"}`} aria-hidden="true">
-                            {picked && <Check size={12} />}
+                          <span className={`inline-flex min-h-8 items-center gap-1 rounded-lg px-3 text-xs font-semibold ${picked ? "bg-accent-surface text-accent-text" : "bg-accent text-on-accent"}`} aria-hidden="true">
+                            {picked ? <><Check size={13} /> Added</> : "Add"}
                           </span>
                         )}
                       </button>
@@ -224,14 +229,12 @@ export default function PeopleDialog({
               {busy ? "Adding…" : "Add selected people"}
             </button>
           ) : mode === "group" ? (
-            <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
+            <form id="create-group-form" className="flex flex-wrap items-center justify-end gap-2" onSubmit={(event) => {
               event.preventDefault();
               if (groupName.trim() && selected.length) submit(() => onGroup(groupName.trim(), selected.map((user) => user.id)));
             }}>
-              <label className="min-w-40 flex-1 text-[11px] font-semibold text-ink">
-                Group name
-                <input className="field mt-1 min-h-10" value={groupName} onChange={(event) => setGroupName(event.target.value)} maxLength={60} required disabled={busy} />
-              </label>
+              <span className="mr-auto text-xs text-muted">{selected.length} {selected.length === 1 ? "person" : "people"} added</span>
+              <button type="button" disabled={busy} className="btn-ghost" onClick={onClose}>Cancel</button>
               <button type="submit" disabled={busy || !groupName.trim() || selected.length === 0} className="btn-primary">
                 {busy ? "Creating…" : "Create group"}
               </button>

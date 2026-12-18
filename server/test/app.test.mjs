@@ -1545,6 +1545,7 @@ test("follow-ups are owner-only, safe to retry, and stop being accessible after 
   assert.equal(first.note.id, replay.note.id);
   assert.equal(first.note.dueOn, "2028-02-29");
   assert.equal(first.note.messageId, message.id);
+  assert.equal(first.note.sourcePreview, "Approve the estimate");
   assert.deepEqual((await api("/api/follow-ups?channelId=" + channel.id, { token: peer })).notes, []);
   const noteURL = "/api/follow-ups/" + first.note.id;
   await assert.rejects(api(noteURL, { method: "DELETE", token: peer }), /404/);
@@ -1561,6 +1562,7 @@ test("follow-ups are owner-only, safe to retry, and stop being accessible after 
   const { notes } = await api("/api/follow-ups", { token: owner });
   assert.equal(notes.length, 1);
   assert.equal(notes[0].messageId, null);
+  assert.equal(notes[0].sourcePreview, null);
   const reopened = await api(noteURL, { method: "PATCH", token: owner, body: { done: false } });
   assert.equal(reopened.note.completedAt, null);
   const ownSecond = await api("/api/follow-ups", { method: "POST", token: peer, body: { id: randomUUID(), channelId: channel.id, body: "Check figures" } });
@@ -1847,6 +1849,10 @@ test("decision assignments and the catch-up digest respect membership and owners
   const overview = await api(overviewPath, { token: assignee.token });
   assert.equal(overview.unread.count, 1);
   assert.equal(overview.unread.items[0].count, 2, "unread count is independent of the reading spot");
+  assert.equal(overview.unread.messageCount, 2);
+  assert.equal(overview.unread.items[0].preview, "Draft approved");
+  assert.equal(overview.reading[0].messageId, first.id);
+  assert.equal(overview.reading[0].count, 1);
   assert.equal(overview.pending.count, 2);
   assert.ok(overview.pending.items.some((item) => item.id === undated.id));
   assert.equal(overview.deadlines.count, 1);
@@ -1854,8 +1860,10 @@ test("decision assignments and the catch-up digest respect membership and owners
   const peerOverview = await api(overviewPath, { token: peer.token });
   assert.equal(peerOverview.pending.count, 0);
   assert.equal(peerOverview.deadlines.count, 0);
+  assert.ok(peerOverview.recentDecisions.some((item) => item.id === first.id));
   const outsiderOverview = await api(overviewPath, { token: outsider.token });
   assert.deepEqual([outsiderOverview.unread.count, outsiderOverview.pending.count, outsiderOverview.deadlines.count], [0, 0, 0]);
+  assert.deepEqual([outsiderOverview.reading, outsiderOverview.recentDecisions], [[], []]);
 
   // The preview is bounded while counts include every matching conversation and follow-up.
   for (let i = 0; i < 5; i++) {

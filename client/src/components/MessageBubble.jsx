@@ -25,6 +25,7 @@ import {
   Flag,
 } from "lucide-react";
 import { formatBytes } from "./MessageInput.jsx";
+import { formatDueDate, localDay } from "./FollowUpSchedule.jsx";
 import { api } from "../api.js";
 import { toast } from "../lib/toast.js";
 import { useFocusTrap } from "../lib/focusTrap.js";
@@ -146,6 +147,7 @@ export default function MessageBubble({
   canPin = false,
   onTogglePin,
   onMarkDecision,
+  onUpdateDecision,
   onReport,
   onFollowUp,
   isReadingPoint,
@@ -163,6 +165,7 @@ export default function MessageBubble({
   const [reactionTrigger, setReactionTrigger] = useState(null);
   const closeReactionPicker = useCallback(() => setReactionTrigger(null), []);
   const [reactionBusy, setReactionBusy] = useState(false);
+  const [decisionBusy, setDecisionBusy] = useState(false);
   const reactionRequest = useRef(false);
   const canMarkDecision = onMarkDecision && (!msg.decisionAt || msg.decisionById === meId || canPin);
   const decisionAction = msg.decisionAt ? "Remove decision mark" : "Mark as decision";
@@ -481,9 +484,25 @@ export default function MessageBubble({
         )}
 
         {msg.decisionAt && !msg.isDeleted && (
-          <p className="mt-1.5 inline-flex items-center gap-1.5 text-xs font-semibold text-accent-text">
-            <Flag size={12} aria-hidden="true" /> Group decision
-          </p>
+          <div className="mt-2 rounded-lg border border-teal-500/20 bg-panel px-2.5 py-2">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-accent-text">
+              <Flag size={13} aria-hidden="true" /> Group decision
+              {msg.decisionCompletedAt && <span className="rounded-full bg-ok/10 px-2 py-0.5 text-ok">Completed</span>}
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+              {msg.decisionOwnerId === meId && <span className="rounded-full bg-accent-surface px-2 py-0.5 text-accent-text">Assigned to you</span>}
+              {msg.decisionDueOn && <span className={`rounded-full px-2 py-0.5 ${msg.decisionDueOn.slice(0, 10) < localDay() && !msg.decisionCompletedAt ? "bg-warn/10 text-warn" : "bg-ok/10 text-ok"}`}>Due {formatDueDate(msg.decisionDueOn.slice(0, 10))}</span>}
+            </div>
+            {msg.decisionOwnerId === meId && onUpdateDecision && (
+              <button type="button" disabled={decisionBusy} className="btn-ghost mt-2 min-h-8 px-2.5 py-1 text-xs" onClick={async () => {
+                if (decisionBusy) return;
+                setDecisionBusy(true);
+                try { await onUpdateDecision(msg.id, { done: !msg.decisionCompletedAt }); }
+                catch (error) { toast(error.message || "Couldn’t update decision.", "error"); }
+                finally { setDecisionBusy(false); }
+              }}>{msg.decisionCompletedAt ? "Reopen decision" : "Mark decision complete"}</button>
+            )}
+          </div>
         )}
         {msg.pinnedAt && (
           <div

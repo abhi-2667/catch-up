@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUpRight, CalendarDays, Check, Circle, Link2, LoaderCircle, NotebookPen, Pencil, Trash2, X } from "lucide-react";
+import { ArrowUpRight, Bell, CalendarDays, Check, Link2, LoaderCircle, NotebookPen, Pencil, Trash2, X } from "lucide-react";
 import { api } from "../api.js";
 import { useFocusTrap } from "../lib/focusTrap.js";
 import FollowUpSchedule, { formatDueDate, formatReminder, localDay, reminderInput, reminderISOString } from "./FollowUpSchedule.jsx";
@@ -147,15 +147,15 @@ export default function FollowUps({ scope, channels, onClose, onOpenSource, onCh
         }
       }}>
       <section ref={panel} role="dialog" aria-modal="true" aria-labelledby="follow-ups-title"
-        className="flex h-full w-full max-w-md flex-col border-l border-line bg-shell shadow-xl"
+        className={`flex h-full w-full flex-col border-l border-line bg-app shadow-xl ${channelId ? "max-w-md" : "follow-up-workspace"}`}
         onClick={(event) => event.stopPropagation()}>
         <header className="flex shrink-0 items-start gap-3 border-b border-line px-5 py-5">
-          <span className="inbox-action-icon accent-follow-up size-10">
+          {channelId && <span className="inbox-action-icon accent-follow-up size-10">
             <NotebookPen size={18} aria-hidden="true" />
-          </span>
+          </span>}
           <div className="min-w-0 flex-1">
             <h2 id="follow-ups-title" className="font-display text-xl font-semibold tracking-tight text-ink">Follow-ups</h2>
-            <p className="mt-1 truncate text-sm text-muted">{channelId ? channelName(channelId) : "Across your conversations"} · Only visible to you</p>
+            <p className="mt-1 text-sm text-muted">{channelId ? channelName(channelId) + " · Only visible to you" : "Private reminders, visible only to you. Open one to return to its message."}</p>
           </div>
           <button type="button" className="icon-btn" aria-label="Close follow-ups" onClick={onClose} disabled={busy}><X size={18} /></button>
         </header>
@@ -193,7 +193,7 @@ export default function FollowUps({ scope, channels, onClose, onOpenSource, onCh
             <p role="status" className="flex items-center gap-2 text-sm text-muted"><LoaderCircle className="animate-spin" size={16} aria-hidden="true" /> Loading follow-ups…</p>
           ) : (
             <div className={channelId ? "mt-5" : ""}>
-              <div className="flex gap-1 rounded-lg border border-line bg-app p-1" role="group" aria-label="Follow-up status">
+              <div className={`flex gap-1 rounded-lg border border-line bg-panel p-1 ${channelId ? "" : "max-w-lg"}`} role="group" aria-label="Follow-up status">
                 {filters.map(([id, label]) => (
                   <button type="button" key={id} aria-pressed={view === id} onClick={() => { setView(id); setEditing(null); setConfirmDelete(null); }}
                     className={"min-h-9 flex-1 rounded-md px-1 text-sm font-medium " + (view === id ? "bg-raised text-ink" : "text-muted hover:bg-hover")}>
@@ -203,8 +203,7 @@ export default function FollowUps({ scope, channels, onClose, onOpenSource, onCh
               </div>
               {visible.length === 0 ? (
                 <div className="mt-4 flex items-center gap-1.5 rounded-xl border border-line bg-panel px-3 py-4">
-                  <img src="/illustrations/follow-ups-empty.webp" width={320} height={213}
-                    alt="" loading="lazy" className="w-[96px] shrink-0 object-contain sm:w-[116px]" />
+                  <span className="overview-metric-icon overview-tone-amber mr-2"><Bell size={20} aria-hidden="true" /></span>
                   <div className="min-w-0 flex-1">
                     <p className="font-display text-[15px] font-semibold leading-tight text-ink">{view === "completed" ? "No completed follow-ups" : view === "due" ? "Nothing due today" : view === "reminders" ? "No reminders right now" : "No open follow-ups"}</p>
                     {view === "open" && <p className="mt-1.5 text-sm leading-snug text-muted">{channelId ? "Save a next step here or link one to a message." : "Open a conversation or a message to save your first follow-up."}</p>}
@@ -215,13 +214,9 @@ export default function FollowUps({ scope, channels, onClose, onOpenSource, onCh
                   {visible.map((note) => (
                     <li key={note.id} ref={note.id === scope.noteId ? targetNote : undefined}
                       tabIndex={note.id === scope.noteId ? -1 : undefined}
-                      className={"rounded-lg border bg-panel p-3.5 " + (note.id === scope.noteId ? "border-accent-text/55" : "border-line")}>
-                      <div className="flex items-start gap-2.5">
-                        <button type="button" className="icon-btn-sm shrink-0 text-accent-text" disabled={busy}
-                          aria-label={note.completedAt ? "Reopen follow-up" : "Complete follow-up"}
-                          onClick={() => run(() => update(note.id, { done: !note.completedAt }))}>
-                          {note.completedAt ? <Check size={16} /> : <Circle size={16} />}
-                        </button>
+                      className={"rounded-xl border bg-panel p-3.5 " + (note.id === scope.noteId ? "border-accent-text/55" : "border-line")}>
+                      <div className="flex flex-wrap items-start gap-3">
+                        <span className="overview-metric-icon overview-tone-amber"><Bell size={18} aria-hidden="true" /></span>
                         {editing === note.id ? (
                           <form className="min-w-0 flex-1" onSubmit={(event) => {
                             event.preventDefault();
@@ -243,8 +238,8 @@ export default function FollowUps({ scope, channels, onClose, onOpenSource, onCh
                           </form>
                         ) : (
                           <div className="min-w-0 flex-1">
-                            {!channelId && <p className="mb-1 truncate text-xs font-medium text-muted">{channelName(note.channelId)}</p>}
-                            <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-ink">{note.body}</p>
+                            <p className="whitespace-pre-wrap break-words text-sm font-medium leading-relaxed text-ink">{note.body}</p>
+                            <p className="mt-1 truncate text-xs text-muted">{[note.sourcePreview && `“${note.sourcePreview}”`, !channelId && channelName(note.channelId)].filter(Boolean).join(" · ")}</p>
                             {note.remindAt && !note.completedAt && <p className="mt-1 text-xs text-muted">
                               Reminder · {formatReminder(note.remindAt)}
                             </p>}
@@ -259,14 +254,16 @@ export default function FollowUps({ scope, channels, onClose, onOpenSource, onCh
                                 )}
                               </div>
                             )}
-                            {(note.messageId || !channelId) && (
-                              <button type="button" onClick={() => onOpenSource(note.channelId, note.messageId)} disabled={busy}
-                                className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-accent-text hover:underline">
-                                {note.messageId ? "Jump to message" : "Open conversation"} <ArrowUpRight size={13} aria-hidden="true" />
-                              </button>
-                            )}
                           </div>
                         )}
+                        {editing !== note.id && <div className="flex shrink-0 flex-wrap items-center gap-2">
+                          {(note.messageId || !channelId) && <button type="button" onClick={() => onOpenSource(note.channelId, note.messageId, note)} disabled={busy}
+                            aria-label={note.messageId ? "Jump to message" : "Open conversation"} className="btn-primary min-h-8 gap-1 px-2.5 py-1 text-xs">
+                            {note.messageId ? "Open message" : "Open conversation"} <ArrowUpRight size={13} aria-hidden="true" />
+                          </button>}
+                          <button type="button" className="btn-ghost min-h-8 px-2.5 py-1 text-xs" disabled={busy} aria-label={note.completedAt ? "Reopen follow-up" : "Complete follow-up"}
+                            onClick={() => run(() => update(note.id, { done: !note.completedAt }))}><Check size={14} aria-hidden="true" /> {note.completedAt ? "Reopen" : "Done"}</button>
+                        </div>}
                         {editing !== note.id && <button type="button" className="icon-btn-sm" aria-label="Edit follow-up" disabled={busy}
                           onClick={() => {
                             setEditing(note.id); setEditBody(note.body); setEditDueOn(note.dueOn ?? "");
