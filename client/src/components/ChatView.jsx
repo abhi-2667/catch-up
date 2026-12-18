@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Camera,
+  NotebookPen,
+  BookOpenCheck,
+  ChevronRight,
+  Users,
   Pin,
+  ArrowUpRight,
   PanelRight,
   ArrowLeft,
   Pencil,
@@ -10,7 +15,6 @@ import {
   LogOut,
   ShieldCheck,
   Crown,
-  MessagesSquare,
   WifiOff,
   Search,
   ChevronUp,
@@ -21,26 +25,27 @@ import {
   ArchiveRestore,
   Images,
   FileText,
+  Flag,
+  Settings2,
   Download,
   Inbox,
-  ArrowUpRight,
-  Sparkles,
-  Zap,
-  Check,
-  MoreVertical,
+  Paperclip,
 } from "lucide-react";
 import MessageList, { ReadFooter } from "./MessageList.jsx";
-import ChannelAvatar from "./ChannelAvatar.jsx";
+import ChannelAvatar, { groupHue } from "./ChannelAvatar.jsx";
 import MessageInput from "./MessageInput.jsx";
+import GroupDecisions, { decisionDetails, decisionTitle, useGroupDecisions } from "./GroupDecisions.jsx";
 import { lastSeenText, timeAgo } from "./MessageBubble.jsx";
 import Avatar from "./Avatar.jsx";
 import { api } from "../api.js";
 import { useFocusTrap } from "../lib/focusTrap.js";
 import { confirmDialog } from "../lib/confirm.js";
+import { toast } from "../lib/toast.js";
+import { afterReadingPoint } from "../lib/readingPoint.js";
 
 export default function ChatView({
   channel,
-  onOpenSearch,
+  historyLoaded,
   messages,
   pageInfo = {},
   loadingOlder,
@@ -56,13 +61,13 @@ export default function ChatView({
   typingUsers,
   presence,
   connected,
+  syncState,
+  onRetrySync,
   onBack,
   onEdit,
   onDelete,
   onToggleReaction,
-  onPending,
-  onAcked,
-  onFailed,
+  onQueue,
   onRetry,
   onDiscard,
   onOpenImage,
@@ -71,9 +76,10 @@ export default function ChatView({
   onToggleArchive,
   meIsAdmin = false,
   onReport,
-  users = [],
   onRename,
-  onAddMembers,
+  onInviteMembers,
+  onFollowUp,
+  onReadingPointChange,
   onRemoveMember,
   onToggleInvitePolicy,
   onMakeAdmin,
@@ -86,10 +92,10 @@ export default function ChatView({
   onDeclineRequest,
 }) {
   const [showInfo, setShowInfo] = useState(false);
+  const [showDecisions, setShowDecisions] = useState(false);
+  const decisionSummary = useGroupDecisions(channel?.isGroup ? channel.id : null, socket);
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
-  const [adding, setAdding] = useState(false);
-  const [memberQuery, setMemberQuery] = useState("");
   const [busy, setBusy] = useState("");
   const [panelError, setPanelError] = useState("");
   const [showSearch, setShowSearch] = useState(false);
@@ -104,6 +110,7 @@ export default function ChatView({
   const [reportsError, setReportsError] = useState("");
   const [pins, setPins] = useState([]);
   const [pinsError, setPinsError] = useState("");
+  const [pinsVersion, setPinsVersion] = useState(0);
   const inputApiRef = useRef(null);
   const imgInputRef = useRef(null);
   const mediaModalRef = useRef(null);
@@ -131,8 +138,8 @@ export default function ChatView({
 
   useEffect(() => {
     setShowInfo(false);
+    setShowDecisions(false);
     setRenaming(false);
-    setAdding(false);
     setPanelError("");
     setShowSearch(false);
     setSearchQuery("");
@@ -165,28 +172,30 @@ export default function ChatView({
     if (showInfo && channel?.isGroup && canModerateOthers) loadReports();
   }, [showInfo, channel?.id, canModerateOthers, loadReports]);
 
-  const loadPins = useCallback(async () => {
-    try {
-      const { pins: list } = await api.channelPins(channel?.id);
-      setPins(Array.isArray(list) ? list : []);
-      setPinsError("");
-    } catch (e) {
-      setPinsError(e?.message || "Couldn't load pins.");
-    }
-  }, [channel?.id]);
+  const pinCount = channel?.pins ?? 0;
+  useEffect(() => {
+    if (!channel?.id || (!showInfo && !pinCount)) return;
+    const controller = new AbortController();
+    api.channelPins(channel.id, controller.signal)
+      .then(({ pins: list }) => {
+        if (controller.signal.aborted) return;
+        setPins(list ?? []);
+        setPinsError("");
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setPinsError(error.message || "Couldn’t load pinned messages.");
+      });
+    return () => controller.abort();
+  }, [showInfo, channel?.id, pinCount, pinsVersion]);
 
   useEffect(() => {
-    if (showInfo && channel?.id) loadPins();
-  }, [showInfo, channel?.id, loadPins]);
-
-  useEffect(() => {
-    if (!showInfo || !socket || !channel?.id) return;
-    const onPin = (e) => {
-      if (e?.channelId === channel.id) loadPins();
+    if (!socket || !channel?.id) return;
+    const onPin = (event) => {
+      if (event?.channelId === channel.id) setPinsVersion((version) => version + 1);
     };
     socket.on("message:pin", onPin);
     return () => socket.off("message:pin", onPin);
-  }, [showInfo, socket, channel?.id, loadPins]);
+  }, [socket, channel?.id]);
 
   const [showMedia, setShowMedia] = useState(false);
   const [mediaItems, setMediaItems] = useState([]);
@@ -217,7 +226,7 @@ export default function ChatView({
   async function removeMember(userId, username) {
     const ok = await confirmDialog({
       title: `Remove ${username || "this member"}?`,
-      message: "They lose access to this room now and can only rejoin if someone adds them back.",
+      message: "They’ll lose access to the conversation until a member adds them again.",
       confirmLabel: "Remove member",
       cancelLabel: "Cancel",
       danger: true,
@@ -260,13 +269,19 @@ export default function ChatView({
 
   const [searchResults, setSearchResults] = useState([]);
   const [searchMore, setSearchMore] = useState(false);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState(false);
+  const [searchAttempt, setSearchAttempt] = useState(0);
   useEffect(() => {
     const q = searchQuery.trim();
+    setSearchResults([]);
+    setSearchMore(false);
+    setSearchError(false);
     if (!showSearch || !q || !channel?.id) {
-      setSearchResults([]);
-      setSearchMore(false);
+      setSearchLoading(false);
       return;
     }
+    setSearchLoading(true);
     let cancelled = false;
     const t = setTimeout(() => {
       api
@@ -277,94 +292,45 @@ export default function ChatView({
           setSearchMore(!!hasMore);
         })
         .catch(() => {
-          if (!cancelled) {
-            setSearchResults([]);
-            setSearchMore(false);
-          }
+          if (!cancelled) setSearchError(true);
+        })
+        .finally(() => {
+          if (!cancelled) setSearchLoading(false);
         });
     }, 250);
     return () => {
       cancelled = true;
       clearTimeout(t);
     };
-  }, [showSearch, searchQuery, channel?.id]);
+  }, [showSearch, searchQuery, channel?.id, searchAttempt]);
 
   // ---- Empty State: When no chat is selected ----
-  if (!channel) {
-    return (
-      <div className="chat-bg relative hidden h-full flex-col items-center justify-center overflow-y-auto px-6 py-12 text-center md:flex">
-        {/* Glowing backdrop elements */}
-        <div className="pointer-events-none absolute h-96 w-96 rounded-full bg-blue-600/10 blur-3xl" />
-
-        <div className="relative mb-6 grid h-20 w-20 place-items-center">
-          <span
-            aria-hidden
-            className="absolute inset-0 rotate-12 rounded-3xl border border-blue-500/20 bg-blue-600/10 shadow-lg glow-accent"
-          />
-          <span className="relative grid h-16 w-16 place-items-center rounded-2xl border border-blue-500/30 bg-panel text-blue-400 shadow-2xl">
-            <MessagesSquare size={28} strokeWidth={2} />
-          </span>
-          <span
-            aria-hidden
-            className="absolute -right-1 -top-1 grid h-6 w-6 place-items-center rounded-lg bg-blue-600 text-white shadow-md shadow-blue-500/40"
-          >
-            <Sparkles size={13} />
-          </span>
-        </div>
-
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-blue-500/25 bg-blue-600/10 px-3 py-1 text-[11px] font-bold uppercase tracking-[0.14em] text-blue-400">
-          <Zap size={12} className="text-blue-400" /> Real-time messaging
-        </span>
-
-        <h2 className="mt-4 text-[26px] font-extrabold tracking-tight text-white">
-          Select a chat to begin talking.
-        </h2>
-
-        <p className="mt-2.5 max-w-md text-[13.5px] leading-relaxed text-muted">
-          Connect with your peers in real-time. Share code, polls, media, and quick daily notes in a high-speed workspace.
-        </p>
-
-        <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-          <button
-            type="button"
-            onClick={onOpenSearch}
-            className="btn-primary gap-2 px-5 py-2.5 text-[13px] font-bold shadow-lg shadow-blue-600/30"
-          >
-            <Search size={15} /> Find conversation <ArrowUpRight size={15} />
-          </button>
-        </div>
-
-        <div className="mt-8 flex items-center gap-2 rounded-xl border border-line/60 bg-shell/70 px-3.5 py-1.5 text-[11.5px] text-muted">
-          <span className="font-semibold text-white">Pro-tip:</span> Press
-          <kbd className="rounded border border-line bg-panel px-1.5 py-0.5 font-mono text-[10px] text-blue-300">
-            Ctrl + K
-          </kbd>
-          anywhere to trigger Command Palette
-        </div>
-      </div>
-    );
-  }
+  if (!channel) return null;
 
   const peer = channel.peer;
   const peerPresence = peer ? presence[peer.id] : null;
-  const peerLastSeen = lastSeenText(peerPresence?.lastSeen ?? peer?.lastSeen, peerPresence?.status ?? peer?.status);
+  const peerLastSeen = lastSeenText(peerPresence ? peerPresence.lastSeen : peer?.lastSeen, peerPresence ? peerPresence.status : peer?.status);
   const subtitle = channel.isGroup
     ? `${channel.members?.length ?? 0} member${(channel.members?.length ?? 0) === 1 ? "" : "s"}`
     : peerLastSeen;
 
-  const online = channel.isGroup ? false : (peerPresence?.status ?? peer?.status) === "ONLINE";
+  const online = channel.isGroup ? false : (peerPresence ? peerPresence.status : peer?.status) === "ONLINE";
   const myRole = channel.isGroup ? channel.members?.find((m) => m.id === meId)?.role : null;
   const iAmAdmin = myRole === "ADMIN";
   const inviteLocked = channel.onlyAdminsCanAdd ?? false;
 
-  const addCandidates = users.filter((u) => !(channel.members ?? []).some((m) => m.id === u.id));
-  const filteredCandidates = memberQuery.trim()
-    ? addCandidates.filter(
-        (u) =>
-          u.username?.toLowerCase().includes(memberQuery.toLowerCase()) ||
-          u.email?.toLowerCase().includes(memberQuery.toLowerCase())
-      )
-    : addCandidates;
+  const newestPin = pinCount > 0 ? pins.find((pin) => pin.channelId === channel.id) : null;
+  const groupMembers = channel.members ?? [];
+  const canInvite = channel.isGroup && (!inviteLocked || iAmAdmin);
+  const showProfile = () => {
+    if (!peer) return;
+    setShowInfo(false);
+    onOpenProfile?.(peer);
+  };
+  const openFiles = () => {
+    setShowInfo(false);
+    setShowMedia(true);
+  };
 
   const loadedIds = new Set((messages ?? []).map((m) => m.id));
   const matchIds = searchResults.filter((m) => loadedIds.has(m.id)).map((m) => m.id);
@@ -383,7 +349,8 @@ export default function ChatView({
 
   return (
     <div
-      className="relative flex h-full min-w-0 flex-1"
+      className="chat-room relative flex h-full min-w-0 flex-1"
+      data-group-hue={channel.isGroup ? groupHue(channel) : undefined}
       onDragOver={(e) => {
         e.preventDefault();
         setDragging(true);
@@ -395,124 +362,69 @@ export default function ChatView({
     >
       {/* File drop overlay */}
       {dragging && (
-        <div className="pointer-events-none absolute inset-0 z-50 grid animate-fade-in place-items-center bg-blue-950/40 p-6 backdrop-blur-sm">
-          <div className="rounded-3xl border-2 border-dashed border-blue-500 bg-shell/95 px-8 py-6 text-center shadow-2xl">
-            <span className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-blue-600/20 text-blue-400">
-              <Sparkles size={24} />
+        <div className="pointer-events-none absolute inset-0 z-50 grid animate-fade-in place-items-center bg-app/70 p-6 backdrop-blur-[2px]">
+          <div className="rounded-2xl border-2 border-dashed border-accent/50 bg-panel px-8 py-7 text-center shadow-pop">
+            <span className="mx-auto grid h-11 w-11 place-items-center rounded-lg bg-accent-surface text-accent-text">
+              <Paperclip size={20} aria-hidden="true" />
             </span>
-            <p className="mt-3 text-base font-bold text-white">Drop file to attach</p>
-            <p className="mt-1 text-[12px] text-muted">Supports images, PDF, text, md, zip up to 10 MB</p>
+            <p className="mt-3 text-[14px] font-semibold text-ink">Drop to attach</p>
+            <p className="mt-1 font-mono text-[9px] uppercase tracking-[0.12em] text-muted">
+              Images · PDF · text · ZIP · 10 MB max
+            </p>
           </div>
         </div>
       )}
 
       <div className="flex h-full min-w-0 flex-1 flex-col">
-        {/* Chat Header */}
-        <header className="gradient-header flex min-h-[62px] shrink-0 items-center justify-between gap-3 border-b border-line/80 px-3.5 py-2 sm:px-5">
-          <div className="flex min-w-0 flex-1 items-center gap-3">
-            <button
-              type="button"
-              onClick={onBack}
-              aria-label="Back to conversations"
-              className="icon-btn h-9 w-9 -ml-1 md:hidden"
-            >
-              <ArrowLeft size={18} />
+        <header className="conversation-header flex min-h-[68px] shrink-0 items-center justify-between gap-2 px-3 py-2 sm:gap-4 sm:px-6">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3">
+            <button type="button" onClick={onBack} aria-label="Back to conversations" className="icon-btn -ml-1.5 md:hidden">
+              <ArrowLeft size={19} aria-hidden="true" />
             </button>
-
-            {channel.isGroup ? (
-              <ChannelAvatar channel={channel} size={42} />
-            ) : (
-              <Avatar user={peer ?? { username: channel.name }} online={online} size={42} ringClass="ring-1 ring-blue-500/25" />
-            )}
-
-            <button
-              type="button"
-              className="min-w-0 flex-1 rounded-xl py-0.5 text-left transition hover:opacity-90"
-              onClick={() => setShowInfo(true)}
-              title="View room details & settings"
-            >
-              <div className="flex items-center gap-2">
-                <h2 className="truncate text-[15px] font-bold tracking-tight text-ink">
-                  {channel.name}
-                </h2>
-                {channel.isGroup && (
-                  <span className="rounded-full bg-blue-600/20 px-2 py-0.5 text-[9.5px] font-bold text-blue-300">
-                    Group
-                  </span>
-                )}
-                {channel.muted && (
-                  <VolumeX size={13} className="text-muted" title="Notifications muted" />
-                )}
+            <button type="button" onClick={channel.isGroup ? () => setShowInfo(true) : showProfile}
+              className="flex min-w-0 items-center gap-2.5 rounded-lg text-left sm:gap-3"
+              aria-label={channel.isGroup ? "Open group details" : "View @" + channel.name + " profile"}>
+              {channel.isGroup ? (
+                <ChannelAvatar channel={channel} size={38} />
+              ) : (
+                <Avatar user={peer ?? { username: channel.name }} online={online} size={38} />
+              )}
+              <div className="min-w-0">
+                <h2 className="truncate font-display text-[17px] font-semibold tracking-tight text-ink sm:text-[19px]">{channel.name}</h2>
+                <p className="truncate text-xs text-muted">
+                  {typingUsers.length ? (
+                    <span className="text-accent-text">{typingUsers.length <= 2 ? typingUsers.join(" and ") : typingUsers.length + " people"} typing…</span>
+                  ) : (
+                    channel.isGroup ? subtitle : channel.isRequest ? "@" + (peer?.username ?? channel.name) : peerLastSeen
+                  )}
+                </p>
               </div>
-              <p className={`mt-0.5 flex items-center gap-1.5 text-[11px] ${online ? "text-emerald-400 font-semibold" : "text-muted"}`}>
-                {typingUsers.length > 0 ? (
-                  <span className="flex items-center gap-1 truncate font-semibold text-blue-400">
-                    <span className="h-1.5 w-1.5 rounded-full bg-blue-400 animate-ping" />
-                    {typingUsers.join(", ")} typing…
-                  </span>
-                ) : (
-                  <span className="truncate">{subtitle}</span>
-                )}
-              </p>
             </button>
           </div>
 
-          <div className="flex items-center gap-1">
-            {!connected && (
-              <span
-                className="hidden items-center gap-1.5 rounded-full border border-amber-500/25 bg-amber-500/10 px-2.5 py-1 text-[10.5px] font-semibold text-amber-300 sm:inline-flex"
-                title="Offline mode — messages will send when connected"
-              >
-                <WifiOff size={12} /> Offline
-              </span>
+          <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+            {!channel.isRequest && (
+              <button type="button" onClick={() => onFollowUp(channel.id)} title="Conversation follow-ups" aria-label="Conversation follow-ups"
+                className="icon-btn thread-follow-up sm:flex sm:w-auto sm:gap-2 sm:rounded-lg sm:border sm:px-3 sm:text-xs sm:font-semibold">
+                <NotebookPen size={17} aria-hidden="true" /><span className="hidden lg:inline">Follow-ups</span>
+              </button>
             )}
-
-            <button
-              type="button"
-              onClick={() => setShowMedia(true)}
-              title="Shared media & attachments"
-              aria-label="Shared media"
-              className="icon-btn h-9 w-9 text-muted hover:text-blue-400"
-            >
-              <Images size={17} />
+            <button type="button" onClick={() => { setShowSearch((value) => !value); setSearchQuery(""); setMatchIdx(0); }}
+              title="Search in conversation" aria-label="Search in conversation" aria-expanded={showSearch}
+              className={"icon-btn " + (showSearch ? "bg-accent-surface text-accent-text" : "")}>
+              <Search size={17} aria-hidden="true" />
             </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setShowSearch((s) => !s);
-                setSearchQuery("");
-                setMatchIdx(0);
-              }}
-              title="Search messages in chat"
-              aria-label="Search in conversation"
-              aria-expanded={showSearch}
-              className={`icon-btn h-9 w-9 ${
-                showSearch ? "bg-blue-600/20 text-blue-300 ring-1 ring-blue-500/30" : "text-muted hover:text-blue-400"
-              }`}
-            >
-              <Search size={17} />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowInfo((s) => !s)}
-              title="Conversation details"
-              aria-label="Toggle conversation info"
-              aria-expanded={showInfo}
-              className={`icon-btn h-9 w-9 ${
-                showInfo ? "bg-blue-600/20 text-blue-300 ring-1 ring-blue-500/30" : "text-muted hover:text-blue-400"
-              }`}
-            >
-              <PanelRight size={17} />
+            <button type="button" onClick={() => setShowInfo((value) => !value)} title="Conversation details" aria-label="Toggle conversation info"
+              aria-expanded={showInfo} className={"icon-btn " + (showInfo ? "bg-accent-surface text-accent-text" : "")}>
+              <PanelRight size={18} aria-hidden="true" />
             </button>
           </div>
         </header>
 
         {/* In-chat search banner */}
         {showSearch && (
-          <div className="flex h-11 items-center gap-2 border-b border-line bg-shell/95 px-4 shadow-sm">
-            <Search size={15} className="shrink-0 text-blue-400" />
+          <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-shell px-4">
+            <Search size={14} className="shrink-0 text-accent-text" />
             <input
               autoFocus
               value={searchQuery}
@@ -523,14 +435,16 @@ export default function ChatView({
               onKeyDown={(e) => {
                 if (e.key === "Enter") stepMatch(e.shiftKey ? -1 : 1);
               }}
-              placeholder="Search in this conversation…"
+              placeholder="Search this conversation…"
               aria-label="Search messages"
-              className="h-full min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-muted/60"
+              className="h-full min-w-0 flex-1 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-muted/55"
             />
             {searchQuery.trim() && (
-              <span className="shrink-0 rounded-md bg-blue-600/20 px-2 py-0.5 text-[10px] font-bold tabular-nums text-blue-300">
-                {searchResults.length
-                  ? `${Math.min(matchIdx + 1, searchResults.length)} of ${searchResults.length}${searchMore ? "+" : ""}`
+              <span role="status" className="shrink-0 text-xs text-muted">
+                {searchError ? (
+                  <button type="button" className="text-accent-text" onClick={() => setSearchAttempt((attempt) => attempt + 1)}>Retry search</button>
+                ) : searchLoading ? "Searching…" : searchResults.length
+                  ? `${Math.min(matchIdx + 1, searchResults.length)} / ${searchResults.length}${searchMore ? "+" : ""}`
                   : "No matches"}
               </span>
             )}
@@ -541,7 +455,7 @@ export default function ChatView({
               aria-label="Previous match"
               className="icon-btn-sm disabled:opacity-30"
             >
-              <ChevronUp size={16} />
+              <ChevronUp size={15} />
             </button>
             <button
               type="button"
@@ -550,7 +464,7 @@ export default function ChatView({
               aria-label="Next match"
               className="icon-btn-sm disabled:opacity-30"
             >
-              <ChevronDown size={16} />
+              <ChevronDown size={15} />
             </button>
             <button
               type="button"
@@ -561,14 +475,65 @@ export default function ChatView({
               aria-label="Close search"
               className="icon-btn-sm"
             >
-              <X size={16} />
+              <X size={15} />
             </button>
           </div>
         )}
 
-        {!connected && (
-          <div className="flex items-center justify-center gap-2 border-b border-amber-500/20 bg-amber-500/10 px-4 py-1.5 text-[11px] font-semibold text-amber-300 sm:hidden">
-            <WifiOff size={14} /> Reconnecting — messages will send once restored.
+        {(!connected || syncState) && (
+          <div
+            role="status"
+            className={`flex shrink-0 items-center justify-center gap-2 border-b border-line px-4 py-2 text-xs ${connected && syncState === "syncing" ? "bg-shell text-muted" : "bg-warn/[0.08] text-warn"}`}
+          >
+            {!connected ? (
+              <>
+                <WifiOff size={12} /> Reconnecting… Messages you send will queue on this device.
+              </>
+            ) : syncState === "failed" ? (
+              <>
+                Couldn’t sync messages.{" "}
+                <button type="button" className="underline underline-offset-2" onClick={onRetrySync}>
+                  Retry
+                </button>
+              </>
+            ) : (
+              "Catching up on messages…"
+            )}
+          </div>
+        )}
+
+        {newestPin && (
+          <div className="shrink-0 border-b border-line px-3 py-2 sm:px-6">
+            <div className="pinned-strip thread-width mx-auto">
+              <button type="button" className="pinned-strip-source" onClick={() => onJumpToMessage?.(channel.id, newestPin.id)}>
+                <Pin size={17} className="shrink-0" aria-hidden="true" />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-xs font-semibold text-accent-text">Pinned message</span>
+                  <span className="block truncate text-sm text-ink">{newestPin.content || newestPin.attachment?.name || "Open attachment"}</span>
+                </span>
+                <ArrowUpRight size={15} className="shrink-0 text-muted" aria-hidden="true" />
+              </button>
+              {pinCount > 1 && <button type="button" onClick={() => setShowInfo(true)} className="icon-btn shrink-0"
+                aria-label={"View all " + pinCount + " pinned messages"} title="View all pinned messages">{pinCount}</button>}
+            </div>
+          </div>
+        )}
+
+        {channel.readingPoint && (
+          <div className="shrink-0 border-b border-line px-3 py-2 sm:px-6">
+            <div className="reading-strip thread-width mx-auto">
+              <button type="button" className="pinned-strip-source min-w-0"
+                onClick={() => onJumpToMessage?.(channel.id, channel.readingPoint.messageId)}>
+                <BookOpenCheck size={17} className="shrink-0" aria-hidden="true" />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold text-ink">Resume reading</span>
+                  <span className="block truncate text-xs text-muted">{afterReadingPoint(channel)}</span>
+                </span>
+                <ArrowUpRight size={15} className="shrink-0" aria-hidden="true" />
+              </button>
+              <button type="button" className="icon-btn-sm mr-1 shrink-0" aria-label="Clear reading spot" title="Clear reading spot"
+                onClick={() => onReadingPointChange(channel.id, null)}><X size={15} aria-hidden="true" /></button>
+            </div>
           </div>
         )}
 
@@ -576,6 +541,11 @@ export default function ChatView({
         <div className="chat-bg flex min-h-0 flex-1 flex-col">
           <MessageList
             messages={messages}
+            channelName={channel.name}
+            isRequest={channel.isRequest}
+            onCompose={() => inputApiRef.current?.focus()}
+            initialLoading={!historyLoaded && syncState !== "failed"}
+            initialError={!historyLoaded && syncState === "failed"}
             channelId={channel.id}
             meId={meId}
             meUsername={meUsername}
@@ -595,48 +565,58 @@ export default function ChatView({
             }
             onEdit={onEdit}
             onDelete={onDelete}
-            onToggleReaction={onToggleReaction}
+            onToggleReaction={channel.directBlocked ? undefined : onToggleReaction}
             onRetry={onRetry}
             onDiscard={onDiscard}
             onOpenImage={onOpenImage}
             onOpenProfile={onOpenProfile}
-            onQuote={setReplyTo}
+            onQuote={channel.isRequest || channel.directBlocked ? undefined : (message) => {
+              setReplyTo(message);
+              inputApiRef.current?.focus();
+            }}
             onJumpToMessage={onJumpToMessage}
             canModerate={!!canModerateOthers}
             canPin={canPin}
+            onMarkDecision={channel.isGroup ? (messageId, marked) =>
+              api.markDecision(messageId, marked).catch((error) => toast(error.message, "error")) : undefined}
             onTogglePin={onTogglePin}
             onReport={onReport}
+            onFollowUp={channel.isRequest ? undefined : (messageId) => onFollowUp(channel.id, messageId)}
+            readingMessageId={channel.readingPoint?.messageId}
+            onReadingPointChange={channel.isRequest ? undefined : (messageId) => onReadingPointChange(channel.id, messageId)}
             onVotePoll={onVotePoll}
             onClosePoll={onClosePoll}
           />
           <ReadFooter messages={messages} meId={meId} />
         </div>
 
-        {/* Message Request Banner or Composer */}
-        {channel.isRequest ? (
-          <div className="border-t border-line/80 bg-shell px-4 py-3">
-            <div className="mx-auto flex w-full max-w-[820px] flex-wrap items-center gap-3">
-              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl border border-blue-500/25 bg-blue-600/15 text-blue-300">
-                <Inbox size={18} />
+        {/* Message request Banner or Composer */}
+        {channel.directBlocked ? (
+          <div className="shrink-0 border-t border-line bg-app px-4 py-4 text-center text-sm text-muted" role="status">
+            Direct messages are unavailable in this conversation.
+          </div>
+        ) : channel.isRequest ? (
+          <div className="shrink-0 border-t border-line bg-app px-3.5 py-3 sm:px-6">
+            <div className="mx-auto flex w-full max-w-[760px] flex-wrap items-center gap-3 rounded-xl border border-accent/25 bg-accent/[0.05] p-3">
+              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-accent-surface text-accent-text">
+                <Inbox size={17} />
               </span>
               <div className="min-w-0 flex-1">
-                <p className="text-[13px] font-bold text-white">Message Request</p>
-                <p className="truncate text-[11px] text-muted">
-                  {channel.peer?.username ?? "Someone"} sent you a message request. Accept to reply.
-                </p>
+                <p className="text-[12.5px] font-semibold text-ink">Message request</p>
+                <p className="text-xs leading-snug text-muted">Accept to reply to @{channel.peer?.username ?? channel.name}.</p>
               </div>
               <div className="flex gap-2">
                 <button
                   type="button"
                   onClick={() => onAcceptRequest?.(channel.id)}
-                  className="btn-primary shrink-0 px-4 py-2 text-[12px] font-bold"
+                  className="btn-primary min-h-8 shrink-0 px-3.5 py-1.5 text-[11.5px]"
                 >
-                  Accept Request
+                  Accept
                 </button>
                 <button
                   type="button"
                   onClick={() => onDeclineRequest?.(channel.id)}
-                  className="btn-ghost shrink-0 px-3.5 py-2 text-[12px]"
+                  className="btn-ghost min-h-8 shrink-0 px-3 py-1.5 text-[11.5px]"
                 >
                   Decline
                 </button>
@@ -649,53 +629,123 @@ export default function ChatView({
             socket={socket}
             channelId={channel.id}
             meId={meId}
-            members={channel.members ?? []}
-            onPending={onPending}
-            onAcked={onAcked}
-            onFailed={onFailed}
-            disabled={!connected}
+            placeholder={channel.isGroup ? "Message " + channel.name : "Message @" + (peer?.username ?? channel.name)}
+            members={groupMembers}
+            onQueue={onQueue}
+            offline={!connected}
             replyTo={replyTo}
             onClearReply={() => setReplyTo(null)}
           />
         )}
       </div>
 
+      <aside className="conversation-context slim-scroll hidden h-full w-[254px] shrink-0 overflow-y-auto border-l border-line bg-shell min-[1240px]:block" aria-label={channel.isGroup ? "Group overview" : "Direct message overview"}>
+        <div className="flex h-[68px] items-center border-b border-line px-4">
+          <h3 className="flex-1 font-display text-sm font-semibold text-ink">{channel.isGroup ? "Group overview" : "Contact"}</h3>
+          <button type="button" className="icon-btn" onClick={() => setShowInfo(true)} aria-label={channel.isGroup ? "Group settings" : "Chat settings"}>
+            <Settings2 size={16} aria-hidden="true" />
+          </button>
+        </div>
+        <div className="p-4">
+          {channel.isGroup ? (
+            <>
+              <div className="flex min-w-0 items-center gap-2.5">
+                <ChannelAvatar channel={channel} size={42} />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-display text-sm font-semibold text-ink">{channel.name}</p>
+                  <p className="text-xs text-muted">{subtitle}</p>
+                </div>
+              </div>
+              <section aria-label="Shared context" className="group-rail-section">
+                <h4 className="group-rail-label">Shared context</h4>
+                <button type="button" className="group-rail-link" onClick={() => { decisionSummary.refresh(); setShowDecisions(true); }}>
+                  <Flag size={16} aria-hidden="true" /> <span>Group decisions</span><ChevronRight size={14} aria-hidden="true" />
+                </button>
+                {decisionSummary.items?.[0] && <button type="button" className="group-rail-decision"
+                  onClick={() => onJumpToMessage?.(channel.id, decisionSummary.items[0].id)}>
+                  <span className="block text-xs font-medium text-muted">Latest decision</span>
+                  <span className="mt-1 line-clamp-2 text-sm text-ink">{decisionTitle(decisionSummary.items[0])}</span>
+                  {decisionDetails(decisionSummary.items[0]) && <span className="mt-1 block text-xs text-muted">{decisionDetails(decisionSummary.items[0])}</span>}
+                </button>}
+                {newestPin && <button type="button" className="group-rail-link" onClick={() => onJumpToMessage?.(channel.id, newestPin.id)}>
+                  <Pin size={16} aria-hidden="true" /><span>Latest pin</span><ChevronRight size={14} aria-hidden="true" />
+                </button>}
+                <button type="button" className="group-rail-link" onClick={openFiles}>
+                  <Images size={16} aria-hidden="true" /> <span>Shared files</span><ChevronRight size={14} aria-hidden="true" />
+                </button>
+              </section>
+              <section aria-label="Group members" className="group-rail-section">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="group-rail-label">Members</h4>
+                  {canInvite && <button type="button" className="btn-quiet min-h-8 gap-1.5 px-2 text-xs text-accent-text"
+                    aria-label="Invite a group member" onClick={() => onInviteMembers(channel.id)}>
+                    <UserPlus size={15} aria-hidden="true" /> Invite
+                  </button>}
+                </div>
+                <ul className="mt-1 space-y-0.5">
+                  {groupMembers.slice(0, 5).map((member) => (
+                    <li key={member.id}>
+                      <button type="button" onClick={() => onOpenProfile?.(member)} className="flex min-h-10 w-full items-center gap-2 rounded-md px-2 text-left hover:bg-hover">
+                        <Avatar user={member} size={28} />
+                        <span className="min-w-0 flex-1 truncate text-xs font-medium text-ink">{member.id === meId ? "You" : "@" + member.username}</span>
+                        {member.role === "ADMIN" && <Crown size={13} className="shrink-0 text-muted" aria-label="Group admin" />}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                {groupMembers.length > 5 && <button type="button" className="btn-quiet mt-1 w-full justify-start" onClick={() => setShowInfo(true)}>See all members</button>}
+              </section>
+            </>
+          ) : (
+            <button type="button" onClick={showProfile} className="conversation-context-card flex w-full items-center gap-2.5 text-left hover:bg-hover">
+              <Avatar user={peer ?? { username: channel.name }} size={40} online={online} />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-semibold text-ink">@{peer?.username ?? channel.name}</span>
+                <span className="block truncate text-xs text-muted">View profile</span>
+              </span>
+              <ChevronRight size={14} className="shrink-0 text-muted" aria-hidden="true" />
+            </button>
+          )}
+          {!channel.isGroup && <div className="group-rail-section">
+            <button type="button" className="group-rail-link" onClick={openFiles}><Images size={16} aria-hidden="true" /><span>Shared files</span><ChevronRight size={14} aria-hidden="true" /></button>
+          </div>}
+        </div>
+      </aside>
+
+      {showDecisions && channel.isGroup && <GroupDecisions key={channel.id} channel={channel} summary={decisionSummary}
+        meId={meId} canManageGroup={canModerateOthers} onClose={() => setShowDecisions(false)} onJump={onJumpToMessage} />}
+
       {/* Info Panel (Right Drawer) */}
       {showInfo && (
         <div className="absolute inset-0 z-40" role="dialog" aria-modal="true" aria-label="Conversation info">
-          <div className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-fade-in" onClick={() => setShowInfo(false)} />
+          <div className="absolute inset-0 bg-black/45 animate-fade-in" onClick={() => setShowInfo(false)} />
           <aside
             ref={infoPanelRef}
-            className="slim-scroll absolute bottom-0 right-0 top-0 flex w-full max-w-[360px] flex-col overflow-y-auto border-l border-line/80 bg-shell p-5 shadow-2xl animate-slide-in-right"
+            className="slim-scroll absolute bottom-0 right-0 top-0 flex w-full max-w-[364px] flex-col overflow-y-auto border-l border-line bg-shell p-5 shadow-pop animate-slide-in-right"
           >
-            <div className="flex items-center justify-between border-b border-line/70 pb-3">
-              <h3 className="text-[11px] font-bold uppercase tracking-[0.14em] text-blue-400">
-                {channel.isGroup ? "Group Details" : "User Profile"}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowInfo(false)}
-                aria-label="Close info panel"
-                className="icon-btn-sm"
-              >
-                <X size={18} />
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-xl font-semibold leading-none tracking-tight text-ink">{channel.isGroup ? "Group settings" : "Chat settings"}</h3>
+              </div>
+              <button type="button" onClick={() => setShowInfo(false)} aria-label="Close info panel" className="icon-btn-sm">
+                <X size={17} />
               </button>
             </div>
 
             {/* Room identity card */}
-            <div className="mt-4 flex items-center gap-3.5 rounded-2xl border border-line/80 bg-raised/40 p-3.5 shadow-sm">
+            <div className="mt-4 flex items-center gap-3.5 rounded-xl border border-line bg-panel p-3.5">
               {channel.isGroup ? (
                 <div className="relative shrink-0">
-                  <ChannelAvatar channel={channel} size={46} />
+                  <ChannelAvatar channel={channel} size={44} />
                   {canModerateOthers && (
                     <>
                       <button
                         type="button"
-                        title="Upload room picture"
-                        aria-label="Change room picture"
+                        title="Upload group photo"
+                        aria-label="Change group photo"
                         disabled={busy === "image"}
                         onClick={() => imgInputRef.current?.click()}
-                        className="absolute -bottom-1 -right-1 grid h-5 w-5 place-items-center rounded-full bg-blue-600 text-white shadow transition hover:bg-blue-500 disabled:opacity-50"
+                        className="absolute -bottom-1 -right-1 grid h-5 w-5 place-items-center rounded-full bg-accent text-on-accent shadow-sm transition hover:bg-accent-hover disabled:opacity-50"
                       >
                         <Camera size={11} />
                       </button>
@@ -714,66 +764,64 @@ export default function ChatView({
                   )}
                 </div>
               ) : (
-                <Avatar user={peer ?? { username: channel.name }} size={46} ringClass="ring-1 ring-blue-500/30" />
+                <Avatar user={peer ?? { username: channel.name }} size={44} ringClass="ring-1 ring-line" />
               )}
               <div className="min-w-0 flex-1">
-                <p className="truncate text-[14px] font-bold text-ink">{channel.name}</p>
-                <p className="truncate text-[11px] text-muted">{subtitle}</p>
+                <p className="truncate text-[13.5px] font-semibold text-ink">{channel.name}</p>
+                <p className="truncate text-xs text-muted">{subtitle}</p>
                 {channel.isGroup && canModerateOthers && channel.imageUrl && (
                   <button
                     type="button"
                     disabled={busy === "image"}
                     onClick={() => run("image", () => onSetImage(channel.id, null))}
-                    className="mt-1 text-[10px] font-semibold text-blue-400 transition hover:underline disabled:opacity-50"
+                    className="mt-1 text-[10.5px] font-medium text-accent-text transition hover:underline disabled:opacity-50"
                   >
-                    {busy === "image" ? "Removing…" : "Remove image"}
+                    {busy === "image" ? "Removing…" : "Remove photo"}
                   </button>
                 )}
               </div>
             </div>
 
-            {/* Mute and Archive Toggles */}
-            <div className="mt-3 space-y-1.5">
+            <button type="button" onClick={openFiles} className="thread-context-action mt-3 border border-line">
+              <Images size={17} aria-hidden="true" /> Shared files <ChevronRight size={14} className="ml-auto" aria-hidden="true" />
+            </button>
+            {channel.isGroup && <button type="button" className="thread-context-action mt-2 border border-line"
+              onClick={() => { setShowInfo(false); decisionSummary.refresh(); setShowDecisions(true); }}>
+              <Flag size={17} aria-hidden="true" /> Group decisions <ChevronRight size={14} className="ml-auto" aria-hidden="true" />
+            </button>}
+
+            {/* Mute and Archive toggles */}
+            <div className="mt-3 grid grid-cols-2 gap-2">
               <button
                 onClick={() => onToggleMute?.(channel.id, !channel.muted)}
-                className={`flex w-full items-center gap-3 rounded-xl border border-line/70 px-3 py-2.5 text-[12px] font-semibold transition ${
+                className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-[11.5px] font-medium transition ${
                   channel.muted
-                    ? "border-amber-500/30 bg-amber-500/10 text-amber-300"
-                    : "bg-panel/70 text-ink/90 hover:bg-hover hover:text-white"
+                    ? "border-warn/30 bg-warn/[0.08] text-warn"
+                    : "border-line bg-panel text-ink hover:bg-hover"
                 }`}
               >
-                {channel.muted ? <VolumeX size={16} /> : <Volume2 size={16} className="text-blue-400" />}
-                <span className="flex-1 text-left">
-                  {channel.muted ? "Muted" : "Mute Notifications"}
-                </span>
-                <span className="text-[10px] text-muted">{channel.muted ? "On" : "Off"}</span>
+                {channel.muted ? <VolumeX size={15} /> : <Volume2 size={15} className="text-muted" />}
+                <span className="flex-1 text-left">{channel.muted ? "Muted" : "Mute"}</span>
               </button>
 
               <button
                 onClick={() => onToggleArchive?.(channel.id, !channel.archived)}
-                className="flex w-full items-center gap-3 rounded-xl border border-line/70 bg-panel/70 px-3 py-2.5 text-[12px] font-semibold text-ink/90 transition hover:bg-hover hover:text-white"
+                className="flex items-center gap-2 rounded-lg border border-line bg-panel px-2.5 py-2 text-[11.5px] font-medium text-ink transition hover:bg-hover"
               >
-                {channel.archived ? <ArchiveRestore size={16} className="text-blue-400" /> : <Archive size={16} className="text-blue-400" />}
-                <span className="flex-1 text-left">
-                  {channel.archived ? "Unarchive Conversation" : "Archive Conversation"}
-                </span>
-                <span className="text-[10px] text-muted">{channel.archived ? "Archived" : "Active"}</span>
+                {channel.archived ? <ArchiveRestore size={15} className="text-muted" /> : <Archive size={15} className="text-muted" />}
+                <span className="flex-1 text-left">{channel.archived ? "Unarchive" : "Archive"}</span>
               </button>
             </div>
 
             {/* Pinned Messages list */}
-            {pins.length > 0 && (
-              <div className="mt-5 border-t border-line/70 pt-4">
+            {(pins.length > 0 || pinsError) && (
+              <div className="mt-5 border-t border-line pt-4">
                 <div className="flex items-center justify-between">
-                  <h4 className="text-[10.5px] font-bold uppercase tracking-[0.14em] text-blue-400">
-                    Pinned Messages
-                  </h4>
-                  <span className="rounded-full bg-blue-600/20 px-2 py-0.5 text-[9.5px] font-bold text-blue-300">
-                    {pins.length}
-                  </span>
+                  <h4 className="eyebrow">Pinned</h4>
+                  <span className="font-mono text-[9.5px] text-muted">{pins.length}</span>
                 </div>
-                {pinsError && <p className="mt-2 text-xs text-red-400">{pinsError}</p>}
-                <div className="mt-2.5 space-y-1.5">
+                {pinsError && <p className="mt-2 text-[11.5px] text-danger">{pinsError}</p>}
+                <div className="mt-2 space-y-1.5">
                   {pins.map((p) => (
                     <button
                       key={p.id}
@@ -783,21 +831,19 @@ export default function ChatView({
                         onJumpToMessage?.(p.channelId, p.id);
                         setShowInfo(false);
                       }}
-                      className="flex w-full items-start gap-2.5 rounded-xl border border-line/60 bg-panel/70 p-2 text-left transition hover:border-blue-500/30 hover:bg-hover"
+                      className="flex w-full items-start gap-2.5 rounded-lg border border-line bg-panel p-2 text-left transition hover:border-accent/40 hover:bg-hover/60"
                     >
-                      <Avatar user={p.sender} size={28} />
+                      <Avatar user={p.sender} size={26} />
                       <span className="min-w-0 flex-1">
                         <span className="flex items-baseline justify-between gap-1">
-                          <span className="truncate text-[11px] font-bold text-white">
-                            {p.sender?.username}
-                          </span>
-                          <span className="shrink-0 text-[9.5px] text-muted">{timeAgo(p.createdAt)}</span>
+                          <span className="truncate text-[11px] font-semibold text-ink">{p.sender?.username}</span>
+                          <span className="shrink-0 font-mono text-[9px] text-muted">{timeAgo(p.createdAt)}</span>
                         </span>
                         <span className="mt-0.5 block truncate text-[10.5px] text-muted">
                           {p.isDeleted ? "Message deleted" : p.content || p.attachment?.name || "Attachment"}
                         </span>
                       </span>
-                      <Pin size={13} className="mt-1 shrink-0 text-blue-400" />
+                      <Pin size={12} className="mt-1 shrink-0 text-accent-text" />
                     </button>
                   ))}
                 </div>
@@ -806,41 +852,38 @@ export default function ChatView({
 
             {/* Moderation Reports Section */}
             {channel.isGroup && canModerateOthers && (
-              <div className="mt-5 border-t border-line/70 pt-4">
-                <h4 className="text-[10.5px] font-bold uppercase tracking-[0.14em] text-blue-400">
-                  Room Reports {reports.length > 0 ? `(${reports.length})` : ""}
+              <div className="mt-5 border-t border-line pt-4">
+                <h4 className="eyebrow">
+                  Reports{reports.length > 0 ? ` · ${reports.length}` : ""}
                 </h4>
-                {reportsError && <p className="mt-2 text-xs text-red-400">{reportsError}</p>}
+                {reportsError && <p className="mt-2 text-[11.5px] text-danger">{reportsError}</p>}
                 {reports.length === 0 && !reportsError && (
-                  <p className="mt-2 text-[12px] text-muted">No reported messages.</p>
+                  <p className="mt-2 text-[12px] text-muted">Nothing has been reported here.</p>
                 )}
-                <div className="mt-2.5 space-y-2">
+                <div className="mt-2 space-y-2">
                   {reports.map((r) => (
-                    <div
-                      key={r.id}
-                      className="rounded-xl border border-line/80 bg-raised/50 p-2.5 shadow-sm"
-                    >
-                      <p className="truncate text-[11.5px] font-medium text-white">
+                    <div key={r.id} className="rounded-lg border border-line bg-panel p-2.5">
+                      <p className="truncate text-[11.5px] font-medium text-ink">
                         {r.message?.isDeleted ? "Deleted message" : r.message?.content || "Attachment"}
                       </p>
-                      <p className="mt-0.5 text-[10px] text-muted">
-                        from {r.message?.sender?.username ?? "unknown"} · reported by {r.reporter?.username ?? "unknown"}
+                      <p className="mt-0.5 font-mono text-[9px] uppercase tracking-[0.06em] text-muted">
+                        from {r.message?.sender?.username ?? "unknown"} · by {r.reporter?.username ?? "unknown"}
                       </p>
-                      <div className="mt-2 flex gap-2">
+                      <div className="mt-2 flex gap-1.5">
                         {!r.message?.isDeleted && (
                           <button
                             onClick={() => {
                               onDelete?.(r.message.id);
                               setReports((prev) => prev.filter((x) => x.id !== r.id));
                             }}
-                            className="rounded-lg bg-red-500/20 px-2.5 py-1 text-[10.5px] font-bold text-red-300 transition hover:bg-red-500/30"
+                            className="rounded-md bg-danger/10 px-2.5 py-1 text-[10.5px] font-semibold text-danger transition hover:bg-danger/15"
                           >
                             Delete message
                           </button>
                         )}
                         <button
                           onClick={() => dismissReport(r.id)}
-                          className="rounded-lg border border-line px-2.5 py-1 text-[10.5px] font-semibold text-muted transition hover:bg-hover hover:text-white"
+                          className="rounded-md border border-line px-2.5 py-1 text-[10.5px] font-medium text-muted transition hover:bg-hover hover:text-ink"
                         >
                           Dismiss
                         </button>
@@ -852,20 +895,18 @@ export default function ChatView({
             )}
 
             {/* Members List */}
-            <div className="mt-5 border-t border-line/70 pt-4">
+            <div className="mt-5 border-t border-line pt-4">
               <div className="flex items-center justify-between">
-                <h4 className="text-[10.5px] font-bold uppercase tracking-[0.14em] text-blue-400">
-                  Members ({channel.members?.length ?? 0})
-                </h4>
+                <h4 className="eyebrow">Members · {channel.members?.length ?? 0}</h4>
                 {channel.isGroup && (
                   <button
                     onClick={() => {
                       setRenameValue(channel.name ?? "");
                       setRenaming((r) => !r);
                     }}
-                    className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-blue-400 transition hover:underline"
+                    className="inline-flex items-center gap-1 text-[10.5px] font-medium text-accent-text transition hover:underline"
                   >
-                    <Pencil size={12} /> Rename
+                    <Pencil size={11} /> Rename
                   </button>
                 )}
               </div>
@@ -887,48 +928,48 @@ export default function ChatView({
                     value={renameValue}
                     maxLength={60}
                     onChange={(e) => setRenameValue(e.target.value)}
-                    placeholder="New room name"
+                    placeholder="Group name"
                     aria-label="Group name"
                     className="field min-w-0 flex-1 py-1.5 text-[12px]"
                   />
                   <button
                     type="submit"
                     disabled={!renameValue.trim() || busy === "rename"}
-                    className="btn-primary shrink-0 px-3 py-1.5 text-[11px]"
+                    className="btn-primary min-h-8 shrink-0 px-3 py-1 text-[11px]"
                   >
                     {busy === "rename" ? "…" : "Save"}
                   </button>
                 </form>
               )}
 
-              <ul className="mt-2.5 space-y-1">
+              <ul className="mt-2 space-y-px">
                 {(channel.members ?? []).map((m) => {
-                  const st = presence[m.id]?.status ?? m.status;
+                  const st = presence[m.id] ? presence[m.id].status : m.status;
                   const isAdmin = m.role === "ADMIN";
                   return (
-                    <li
-                      key={m.id}
-                      className="group/member flex items-center gap-2.5 rounded-xl p-2 transition hover:bg-hover"
-                    >
-                      <Avatar user={m} size={32} />
+                    <li key={m.id} className="group/member flex items-center gap-2.5 rounded-lg px-1.5 py-1.5 transition hover:bg-hover/70">
+                      <Avatar user={m} size={30} />
                       <div className="min-w-0 flex-1">
-                        <span className="flex items-center gap-1.5 text-[12px] font-semibold text-white">
+                        <span className="flex items-center gap-1.5 text-[12px] font-medium text-ink">
                           <span className="truncate">{m.username}</span>
                           {isAdmin && (
-                            <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/20 px-1.5 py-0.2 text-[9px] font-bold text-amber-300">
-                              <Crown size={9} /> Admin
+                            <span
+                              title="Admin"
+                              className="inline-flex items-center gap-0.5 rounded-full bg-accent-surface px-1.5 py-px font-mono text-[8.5px] uppercase tracking-[0.06em] text-accent-text"
+                            >
+                              <Crown size={8} /> Admin
                             </span>
                           )}
-                          {m.id === meId && <span className="text-[10px] text-muted">(you)</span>}
+                          {m.id === meId && <span className="text-[10px] text-muted">you</span>}
                         </span>
-                        <span className={`flex items-center gap-1 text-[10px] ${st === "ONLINE" ? "text-emerald-400" : "text-muted"}`}>
-                          <span className={`h-1.5 w-1.5 rounded-full ${st === "ONLINE" ? "bg-emerald-400" : "bg-muted/40"}`} />
+                        <span className={`flex items-center gap-1 font-mono text-[8.5px] uppercase tracking-[0.1em] ${st === "ONLINE" ? "text-accent-text" : "text-muted/80"}`}>
+                          <span className={`h-1 w-1 rounded-full ${st === "ONLINE" ? "bg-ok" : "bg-muted/40"}`} />
                           {st === "ONLINE" ? "Active" : "Offline"}
                         </span>
                       </div>
 
                       {channel.isGroup && iAmAdmin && m.id !== meId && (
-                        <div className="hidden shrink-0 items-center gap-1 group-hover/member:flex">
+                        <div className="hidden shrink-0 items-center gap-0.5 group-hover/member:flex">
                           <button
                             title={isAdmin ? `Dismiss ${m.username} as admin` : `Promote ${m.username} to admin`}
                             aria-label={isAdmin ? `Dismiss ${m.username} as admin` : `Make ${m.username} admin`}
@@ -938,18 +979,18 @@ export default function ChatView({
                               )
                             }
                             disabled={busy === `role:${m.id}`}
-                            className="grid h-7 w-7 place-items-center rounded-lg text-muted transition hover:bg-amber-500/10 hover:text-amber-300"
+                            className="grid h-6 w-6 place-items-center rounded-md text-muted transition hover:bg-hover hover:text-ink"
                           >
-                            <ShieldCheck size={14} />
+                            <ShieldCheck size={13} />
                           </button>
                           <button
                             title={`Remove ${m.username}`}
                             aria-label={`Remove ${m.username}`}
                             onClick={() => removeMember(m.id, m.username)}
                             disabled={busy === `rm:${m.id}`}
-                            className="grid h-7 w-7 place-items-center rounded-lg text-muted transition hover:bg-red-500/10 hover:text-red-400"
+                            className="grid h-6 w-6 place-items-center rounded-md text-muted transition hover:bg-danger/10 hover:text-danger"
                           >
-                            <X size={14} />
+                            <X size={13} />
                           </button>
                         </div>
                       )}
@@ -958,55 +999,10 @@ export default function ChatView({
                 })}
               </ul>
 
-              {/* Add member controls */}
               {channel.isGroup && (!inviteLocked || iAmAdmin) && (
-                <div className="mt-3">
-                  {!adding ? (
-                    <button
-                      onClick={() => setAdding(true)}
-                      className="btn-ghost w-full gap-2 py-2 text-[11.5px]"
-                    >
-                      <UserPlus size={15} /> Add member
-                    </button>
-                  ) : (
-                    <div className="rounded-2xl border border-line/80 bg-panel p-2.5 shadow-sm">
-                      <input
-                        value={memberQuery}
-                        onChange={(e) => setMemberQuery(e.target.value)}
-                        placeholder="Search users to add…"
-                        aria-label="Search users to add"
-                        className="field mb-2 py-1.5 text-[11.5px]"
-                      />
-                      <div className="slim-scroll max-h-40 space-y-1 overflow-y-auto">
-                        {filteredCandidates.map((u) => (
-                          <div key={u.id} className="flex items-center gap-2 rounded-xl p-2 text-[11.5px] hover:bg-hover">
-                            <Avatar user={u} size={28} />
-                            <span className="min-w-0 flex-1 truncate font-medium text-white">{u.username}</span>
-                            <button
-                              onClick={() => run(`add:${u.id}`, () => onAddMembers?.(channel.id, [u.id]))}
-                              disabled={busy === `add:${u.id}`}
-                              className="rounded-lg bg-blue-600 px-3 py-1 text-[10.5px] font-bold text-white transition hover:bg-blue-500 disabled:opacity-40"
-                            >
-                              {busy === `add:${u.id}` ? "…" : "Add"}
-                            </button>
-                          </div>
-                        ))}
-                        {filteredCandidates.length === 0 && (
-                          <p className="p-3 text-center text-[11px] text-muted">Everyone is already in this room.</p>
-                        )}
-                      </div>
-                      <button
-                        onClick={() => {
-                          setAdding(false);
-                          setMemberQuery("");
-                        }}
-                        className="mt-2 w-full rounded-xl border border-line/60 py-1.5 text-[11px] font-semibold text-muted transition hover:bg-hover hover:text-white"
-                      >
-                        Done
-                      </button>
-                    </div>
-                  )}
-                </div>
+                <button type="button" onClick={() => { setShowInfo(false); onInviteMembers(channel.id); }} className="btn-ghost mt-3 w-full gap-2 py-2 text-sm">
+                  <UserPlus size={15} /> Add by @username
+                </button>
               )}
 
               {/* Leave group */}
@@ -1014,14 +1010,14 @@ export default function ChatView({
                 <button
                   onClick={() => leaveGroup()}
                   disabled={busy === "leave"}
-                  className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl border border-red-500/25 bg-red-950/20 py-2.5 text-[12px] font-bold text-red-400 transition hover:bg-red-900/30 disabled:opacity-40"
+                  className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg border border-danger/25 py-2 text-[11.5px] font-semibold text-danger transition hover:bg-danger/[0.07] disabled:opacity-40"
                 >
-                  <LogOut size={15} /> {busy === "leave" ? "Leaving…" : "Leave Group"}
+                  <LogOut size={14} /> {busy === "leave" ? "Leaving…" : "Leave group"}
                 </button>
               )}
 
               {panelError && (
-                <p className="mt-2 rounded-xl border border-red-500/30 bg-red-950/40 px-3 py-2 text-[11px] text-red-300">
+                <p className="mt-2 rounded-lg border border-danger/30 bg-danger/[0.07] px-3 py-2 text-[11px] text-danger">
                   {panelError}
                 </p>
               )}
@@ -1033,66 +1029,57 @@ export default function ChatView({
       {/* Shared Media Gallery Modal */}
       {showMedia && (
         <div
-          className="fixed inset-0 z-50 grid animate-fade-in place-items-center bg-black/70 p-4 backdrop-blur-md"
+          className="fixed inset-0 z-50 grid animate-fade-in place-items-center bg-black/55 p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Shared media"
         >
           <div className="absolute inset-0" onClick={() => setShowMedia(false)} />
-          <div
-            ref={mediaModalRef}
-            className="frosted-card relative flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-[26px] border border-blue-500/25 shadow-2xl"
-          >
-            <div className="flex items-center justify-between border-b border-line/80 px-6 py-4">
+          <div ref={mediaModalRef} className="dialog-panel relative flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden">
+            <div className="flex items-center justify-between border-b border-line px-5 py-4">
               <div>
-                <h2 className="text-[15px] font-bold text-white">Shared Media & Files</h2>
-                <p className="mt-0.5 text-[11px] text-muted">
-                  {mediaItems.length} item{mediaItems.length === 1 ? "" : "s"} in this conversation
-                </p>
+                <p className="eyebrow">Attachments</p>
+                <h2 className="mt-1 font-display text-[21px] leading-none tracking-[-0.01em] text-ink">Shared files</h2>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowMedia(false)}
-                aria-label="Close shared media"
-                className="icon-btn-sm"
-              >
-                <X size={18} />
+              <button type="button" onClick={() => setShowMedia(false)} aria-label="Close shared media" className="icon-btn-sm">
+                <X size={17} />
               </button>
             </div>
 
-            <div className="slim-scroll overflow-y-auto p-6">
+            <div className="slim-scroll overflow-y-auto p-5">
               {mediaLoading ? (
                 <div className="grid place-items-center py-12">
-                  <span className="h-7 w-7 animate-spin rounded-full border-2 border-line border-t-blue-500" />
+                  <span className="h-6 w-6 animate-spin rounded-full border border-line border-t-accent" />
                 </div>
               ) : mediaError ? (
-                <p className="py-8 text-center text-[12px] text-red-400">{mediaError}</p>
+                <p className="py-8 text-center text-[12px] text-danger">{mediaError}</p>
               ) : mediaItems.length === 0 ? (
-                <div className="grid place-items-center gap-3 py-12 text-center">
-                  <Images size={36} className="text-muted/60" />
-                  <p className="text-[13.5px] font-bold text-white">No media shared yet</p>
-                  <p className="max-w-xs text-[11.5px] text-muted">
-                    Images and attachments shared in this room will appear here automatically.
+                <div className="grid place-items-center gap-2.5 py-12 text-center">
+                  <Images size={30} className="text-muted/50" />
+                  <p className="text-[13px] font-medium text-ink">Nothing shared yet</p>
+                  <p className="max-w-[30ch] font-mono text-[9px] uppercase tracking-[0.1em] text-muted">
+                    Photos and files you send will collect here
                   </p>
                 </div>
               ) : (
                 <div className="space-y-6">
                   {mediaItems.filter((i) => i.mimeType?.startsWith("image/")).length > 0 && (
-                    <div className="grid grid-cols-3 gap-3 sm:grid-cols-4">
+                    <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
                       {mediaItems
                         .filter((i) => i.mimeType?.startsWith("image/"))
                         .map((i) => (
                           <button
                             key={i.messageId}
+                            type="button"
                             onClick={() => onOpenImage({ url: i.url, name: i.name, size: i.size })}
-                            title={i.name}
-                            className="group aspect-square overflow-hidden rounded-xl border border-line/80 bg-raised/50 transition hover:border-blue-500 hover:scale-[1.02]"
+                            aria-label={`View image: ${i.name}`}
+                            className="chat-photo-trigger aspect-square overflow-hidden rounded-lg border border-line bg-raised"
                           >
                             <img
                               src={api.assetUrl(i.url)}
                               alt={i.name}
                               loading="lazy"
-                              className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
+                              className="h-full w-full object-cover"
                             />
                           </button>
                         ))}
@@ -1101,19 +1088,17 @@ export default function ChatView({
 
                   {mediaItems.filter((i) => !i.mimeType?.startsWith("image/")).length > 0 && (
                     <div>
-                      <h4 className="mb-2.5 text-[10.5px] font-bold uppercase tracking-[0.14em] text-blue-400">
-                        Files & Documents
-                      </h4>
-                      <div className="space-y-1.5">
+                      <h4 className="eyebrow mb-2">Files & documents</h4>
+                      <div className="space-y-1">
                         {mediaItems
                           .filter((i) => !i.mimeType?.startsWith("image/"))
                           .map((i) => (
                             <div
                               key={i.messageId}
-                              className="flex items-center gap-3 rounded-xl border border-line/60 bg-panel/70 p-2.5 transition hover:bg-hover"
+                              className="flex items-center gap-3 rounded-lg border border-line bg-panel p-2.5 transition hover:bg-hover/60"
                             >
-                              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-blue-600/15 text-blue-400">
-                                <FileText size={18} />
+                              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-md bg-accent-surface text-accent-text">
+                                <FileText size={16} />
                               </span>
                               <button
                                 onClick={() => {
@@ -1123,8 +1108,8 @@ export default function ChatView({
                                 className="min-w-0 flex-1 text-left"
                                 title="Jump to message"
                               >
-                                <span className="block truncate text-[12px] font-bold text-white">{i.name}</span>
-                                <span className="block text-[10px] text-muted">
+                                <span className="block truncate text-[12px] font-medium text-ink">{i.name}</span>
+                                <span className="block font-mono text-[9px] uppercase tracking-[0.06em] text-muted">
                                   {i.message?.sender?.username} · {timeAgo(i.createdAt)}
                                 </span>
                               </button>
@@ -1132,9 +1117,9 @@ export default function ChatView({
                                 href={api.assetUrl(i.url)}
                                 download={i.name}
                                 aria-label={`Download ${i.name}`}
-                                className="rounded-lg p-2 text-muted transition hover:bg-hover hover:text-white"
+                                className="icon-btn-sm"
                               >
-                                <Download size={16} />
+                                <Download size={15} />
                               </a>
                             </div>
                           ))}

@@ -1,11 +1,12 @@
 import { prisma } from "../prisma.js";
 import { verifyTokenWithSession, tokenFromCookieHeader } from "../middleware/auth.js";
-import { toAttachmentRow, removeUploadFile, ownsUpload } from "../uploads.js";
+import { storedAttachment, ownsUpload } from "../uploads.js";
 import { markChannelRead } from "../receipts.js";
 import { addSocket, removeSocket, deliverToChannel, getOnlineUserIds } from "../fanout.js";
-import { canModerate, syncMentions, pollInclude, validatePoll, createPollForMessage } from "../messageOps.js";
+import { canModerate, syncMentions, validatePoll, createPollForMessage } from "../messageOps.js";
 import { notifyNewMessage } from "../push.js";
-import { emitPresenceUpdate } from "../social.js";
+import { messageInclude, deletedMessageData, notifyMessageDeleted } from "../messageDeletion.js";
+import { directConversationBlocked, emitPresenceUpdate } from "../social.js";
 import {
   parseSocket,
   socketSendMessage,
@@ -32,23 +33,6 @@ async function activeMembership(userId, channelId) {
     return false;
   }
 }
-
-const messageInclude = {
-  sender: { select: { id: true, username: true, avatarUrl: true } },
-  reactions: { include: { user: { select: { id: true, username: true } } } },
-  attachment: true,
-  poll: pollInclude,
-  replyTo: {
-    select: {
-      id: true,
-      content: true,
-      senderId: true,
-      createdAt: true,
-      isDeleted: true,
-      sender: { select: { id: true, username: true } },
-    },
-  },
-};
 
 // ---- @mentions: see src/messageOps.js (shared with the REST routes) -------
 
@@ -93,35 +77,6 @@ function tooManyEvents(userId, event, max, windowMs) {
   arr.push(now);
   eventBuckets.set(key, arr);
   return false;
-}
-
-// ---- exact-once send dedupe -------------------------------------------
-// An ack can time out on the client even though the server committed the
-// message (slow disk, network blip). The client's Retry re-sends the SAME
-// clientId — without this, that retry stores a second copy. Remember
-// recently-accepted (userId, clientId) → messageId and return the original
-// instead. In-memory (like the flood guard): a restart forgets it, which at
-// worst allows one duplicate after a restart — never a correctness issue.
-const DEDUPE_MAX_PER_USER = 100;
-const recentSends = new Map(); // userId -> Map(clientId -> messageId)
-
-function alreadySent(userId, clientId) {
-  return recentSends.get(userId)?.get(clientId) ?? null;
-}
-
-function rememberSend(userId, clientId, messageId) {
-  if (!clientId) return;
-  let m = recentSends.get(userId);
-  if (!m) {
-    m = new Map();
-    recentSends.set(userId, m);
-  }
-  m.set(clientId, messageId);
-  // Map preserves insertion order — drop the oldest entry past the cap
-  if (m.size > DEDUPE_MAX_PER_USER) {
-    const oldest = m.keys().next().value;
-    m.delete(oldest);
-  }
 }
 
 // Immediate revocation: called by the auth routes when a session row is
@@ -218,54 +173,30 @@ export function registerSocketHandlers(io) {
     socket.on("send_message", async (raw, ack) => {
       // every early-return acks an { error } so the client fails fast
       // (instant red "not delivered") instead of waiting out the 8s timeout
-      const fail = (error) => {
-        if (typeof ack === "function") ack({ error });
+      const fail = (error, meta) => {
+        if (typeof ack === "function") ack({ error, ...meta });
       };
+      let committed = false;
       try {
-        if (tooManySends(userId)) return fail("You're sending too fast — slow down.");
+        if (tooManySends(userId)) return fail("You're sending too fast — slow down.", { retryable: true });
         // one schema for REST and sockets: trims/limits content, validates the
         // channel id, drops unknown keys, and normalizes clientId/attachment
         const parsed = parseSocket(socketSendMessage, raw);
         if (parsed.error) return fail(parsed.error);
         const { channelId, content: text, clientId, attachment, replyToId, poll } = parsed.data;
-        const attRow = toAttachmentRow(attachment);
-        // Don't let someone "launder" another user's upload into a new room by
-        // guessing its filename; every attachment must be one they uploaded.
-        if (attRow && !(await ownsUpload(userId, attRow.url.split("/").pop()))) {
-          return fail("Upload the file again before sending it.");
-        }
-        // poll drafts are validated BEFORE anything is written — a bad poll
-        // must not leave a half-created message behind
-        let pollData = null;
-        if (poll !== undefined && poll !== null) {
-          const v = validatePoll(poll);
-          if (v.error) return fail(v.error);
-          pollData = v;
-        }
-        if (!text && !attRow && !pollData) return fail("Empty message.");
-        // opaque sender-side id for optimistic-UI reconciliation (never persisted)
-        const echoId = clientId;
-        // exact-once: a Retry after an ack-timeout reuses the clientId —
-        // if we already committed it, replay the original instead of a dupe
-        if (echoId) {
-          const priorId = alreadySent(userId, echoId);
-          if (priorId) {
-            const prior = await prisma.message.findUnique({ where: { id: priorId }, include: messageInclude });
-            if (prior) {
-              if (typeof ack === "function") ack({ ...prior, clientId: echoId });
-              return;
-            }
-          }
-        }
-        const abort = (msg) => {
+        const abort = (msg, code) => {
           const e = new Error(msg);
           e.userMessage = msg;
+          e.sendCode = code;
           throw e;
         };
         // One transaction for the membership acceptance, message, poll and
         // mention rows: a failure halfway through must not leave a message
         // with no poll or a poll with no message.
-        const { message, freshMentions } = await prisma.$transaction(async (tx) => {
+        const { message, freshMentions, replayed } = await prisma.$transaction(async (tx) => {
+          // Serialize sends in this channel so sequences follow commit order.
+          // The retry sees the original commit before checking its key.
+          await tx.$queryRaw`SELECT "id" FROM "Channel" WHERE "id" = ${channelId} FOR NO KEY UPDATE`;
           const member = await tx.channelMember.findUnique({
             where: { userId_channelId: { userId, channelId } },
           });
@@ -273,6 +204,26 @@ export function registerSocketHandlers(io) {
           if (member.hiddenAt) {
             abort("You declined this message request — open the conversation again to reply.");
           }
+          const prior = await tx.message.findUnique({
+            where: { senderId_clientId: { senderId: userId, clientId } },
+            include: messageInclude,
+          });
+          if (prior) {
+            if (prior.channelId !== channelId) abort("This send ID belongs to another conversation.");
+            return { message: prior, replayed: true };
+          }
+          if (await directConversationBlocked(tx, userId, channelId)) {
+            abort("Direct messages are unavailable in this conversation.", "DM_BLOCKED");
+          }
+
+          const attRow = await storedAttachment(attachment, tx);
+          if (attRow && !(await ownsUpload(userId, attRow.url.split("/").pop(), tx))) {
+            abort("Upload the file again before sending it.", "UPLOAD_UNAVAILABLE");
+          }
+          const pollData = poll == null ? null : validatePoll(poll);
+          if (pollData?.error) abort(pollData.error);
+          if (!text && !attRow && !pollData) abort("Empty message.");
+
           // Replying to a request IS accepting it: the sender's reply takes
           // the thread into their inbox. (The client shows an Accept bar, so
           // this only fires for an accepted reply arriving over the raw API.)
@@ -283,11 +234,18 @@ export function registerSocketHandlers(io) {
           const reply = replyToId
             ? await tx.message.findFirst({ where: { id: String(replyToId), channelId }, select: { id: true } })
             : null;
+          const { lastMessageSequence: sequence } = await tx.channel.update({
+            where: { id: channelId },
+            data: { lastMessageSequence: { increment: 1 } },
+            select: { lastMessageSequence: true },
+          });
           let created = await tx.message.create({
             data: {
               channelId,
               senderId: userId,
               content: text,
+              clientId,
+              sequence,
               ...(attRow ? { attachment: { create: attRow } } : {}),
               ...(reply ? { replyToId: reply.id } : {}),
             },
@@ -309,25 +267,26 @@ export function registerSocketHandlers(io) {
           const fresh = text ? await syncMentions(created.id, channelId, userId, text, tx) : [];
           return { message: created, freshMentions: fresh };
         });
-        rememberSend(userId, echoId, message.id);
-        const out = echoId ? { ...message, clientId: echoId } : message;
-        // exact-once: room broadcast for sockets in the room, direct copy
-        // for member sockets that aren't (see fanout.js)
-        await deliverToChannel(io, channelId, "receive_message", out);
+        committed = true;
+        if (typeof ack === "function") ack(message);
+        if (replayed) return;
+
+        // Live delivery is best effort. The committed message is available
+        // through history even if this process exits before broadcasting.
+        await deliverToChannel(io, channelId, "receive_message", message);
         // browser push for members who are offline + unmuted (no-op without
         // VAPID keys, and never in the send's critical path)
         prisma.channel
           .findUnique({ where: { id: channelId }, select: { name: true, isGroup: true } })
-          .then((ch) => notifyNewMessage(out, ch))
+          .then((ch) => notifyNewMessage(message, ch))
           .catch(() => {});
         // personal-room ping for @mentions — delivered even to members who
         // muted the conversation, so the client can alert anyway
-        for (const u of freshMentions) io.to(`user:${u.id}`).emit("mention", { message: out, channelId });
-        if (typeof ack === "function") ack(out);
+        for (const u of freshMentions) io.to(`user:${u.id}`).emit("mention", { message, channelId });
       } catch (e) {
-        if (e?.userMessage) return fail(e.userMessage);
+        if (e?.userMessage) return fail(e.userMessage, e.sendCode ? { code: e.sendCode } : undefined);
         console.error("send_message failed", e);
-        fail("Send failed — try again.");
+        if (!committed) fail("Send failed — try again.", { retryable: true });
       }
     });
 
@@ -401,25 +360,10 @@ export function registerSocketHandlers(io) {
         }
         const updated = await prisma.message.update({
           where: { id: messageId },
-          data: { isDeleted: true, content: "", updatedAt: new Date(), pinnedAt: null, pinnedById: null },
+          data: deletedMessageData(),
           include: messageInclude,
         });
-        // the bytes shouldn't outlive the message
-        if (existing.attachment) removeUploadFile(existing.attachment.url);
-        const payload = { id: updated.id, channelId: updated.channelId, message: updated };
-        await fanOutChannel(updated.channelId, "message_deleted", payload);
-        // retell the room's pin count when the deleted message was pinned —
-        // the pins panel and sidebar glyph must both drop it
-        if (existing.pinnedAt) {
-          const pins = await prisma.message.count({ where: { channelId: updated.channelId, pinnedAt: { not: null } } });
-          await fanOutChannel(updated.channelId, "message:pin", {
-            channelId: updated.channelId,
-            messageId,
-            pinned: false,
-            message: updated,
-            pins,
-          });
-        }
+        const payload = await notifyMessageDeleted(io, existing, updated);
         if (typeof ack === "function") ack(payload);
       } catch (e) {
         console.error("delete_message failed", e);
@@ -442,6 +386,10 @@ export function registerSocketHandlers(io) {
           where: { userId_channelId: { userId, channelId: existing.channelId } },
         });
         if (!member || member.hiddenAt) return;
+        if (await directConversationBlocked(prisma, userId, existing.channelId)) {
+          if (typeof ack === "function") ack({ error: "Direct messages are unavailable in this conversation." });
+          return;
+        }
         const prev = await prisma.reaction.findUnique({
           where: { messageId_userId_emoji: { messageId, userId, emoji: clean } },
         });
@@ -479,6 +427,7 @@ export function registerSocketHandlers(io) {
       if (parsed.error) return;
       const { channelId } = parsed.data;
       if (!(await activeMembership(userId, channelId))) return;
+      if (await directConversationBlocked(prisma, userId, channelId).catch(() => true)) return;
       fanOutTyping(channelId, true);
     });
 
@@ -488,6 +437,7 @@ export function registerSocketHandlers(io) {
       if (parsed.error) return;
       const { channelId } = parsed.data;
       if (!(await activeMembership(userId, channelId))) return;
+      if (await directConversationBlocked(prisma, userId, channelId).catch(() => true)) return;
       fanOutTyping(channelId, false);
     });
 
@@ -546,10 +496,8 @@ export function registerSocketHandlers(io) {
           const me = await prisma.user.update({
             where: { id: userId },
             data: { status: "OFFLINE", lastSeen },
-            select: { isPrivate: true, statusEmoji: true, statusText: true, statusClearAt: true },
+            select: { isPrivate: true },
           });
-          // scoped fan-out: a private account's OFFLINE beat reaches only
-          // itself + accepted followers/following (public stays global)
           await emitPresenceUpdate(io, { id: userId, status: "OFFLINE", lastSeen, ...me });
         } catch {}
       }
@@ -560,10 +508,7 @@ export function registerSocketHandlers(io) {
       const me = await prisma.user.update({
         where: { id: userId },
         data: { status: "ONLINE" },
-        // carry privacy + custom status: the presence beat below fans out
-        // per the account's privacy (public = everyone, private = inner
-        // circle), with the emoji+text riding along
-        select: { isPrivate: true, statusEmoji: true, statusText: true, statusClearAt: true },
+        select: { isPrivate: true },
       });
       socket.join(`user:${userId}`);
       // auto-join all ACTIVE member rooms so background messages arrive for

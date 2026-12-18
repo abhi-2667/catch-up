@@ -1,13 +1,9 @@
-// One-shot icon generator: writes public/icon-192.png and icon-512.png
-// (indigo rounded square + white heart) with zero dependencies — a minimal
-// PNG encoder over node:zlib. Run: node scripts/gen-icons.mjs
-import zlib from "zlib";
-import { writeFileSync, mkdirSync } from "fs";
-import path from "path";
-import { fileURLToPath } from "url";
+// Generate Catch Up install icons with the double reply mark.
+import zlib from "node:zlib";
+import { writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
-const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public");
-mkdirSync(dir, { recursive: true });
+const dir = new URL("../public/", import.meta.url);
 
 // CRC32 for PNG chunks
 const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
@@ -56,29 +52,39 @@ function encodePng(size, pixelFn) {
   ]);
 }
 
-// heart implicit function, normalized to [-1.4, 1.4]; inside → white on indigo
-function inHeart(nx, ny) {
-  const x = nx * 1.45;
-  const y = -ny * 1.45 + 0.35; // flip + lift (screen y grows downward)
-  const a = x * x + y * y - 1;
-  return a * a * a - x * x * y * y * y <= 0;
+function strokeDistance(x, y, start, end) {
+  const dx = end[0] - start[0];
+  const dy = end[1] - start[1];
+  const t = Math.max(0, Math.min(1, ((x - start[0]) * dx + (y - start[1]) * dy) / (dx * dx + dy * dy)));
+  return Math.hypot(x - start[0] - t * dx, y - start[1] - t * dy);
 }
 
-function roundedRectMask(x, y, size) {
-  const r = size * 0.22;
-  const cx = Math.max(r, Math.min(size - 1 - r, x));
-  const cy = Math.max(r, Math.min(size - 1 - r, y));
-  return (x - cx) ** 2 + (y - cy) ** 2 <= r * r;
+const paths = [
+  [[0.64, 0.35], [0.33, 0.35], [0.33, 0.55]],
+  [[0.36, 0.65], [0.67, 0.65], [0.67, 0.45]],
+];
+
+function drawIcon(x, y, size, maskable) {
+  const u = x / (size - 1);
+  const v = y / (size - 1);
+  const radius = 0.23;
+  const nearX = Math.max(radius, Math.min(1 - radius, u));
+  const nearY = Math.max(radius, Math.min(1 - radius, v));
+  const edge = maskable ? 1 : Math.min(1, Math.max(0, (radius - Math.hypot(u - nearX, v - nearY)) * size + 1));
+  const stroke = Math.min(...paths.flatMap(([start, middle, end]) => [
+    strokeDistance(u, v, start, middle),
+    strokeDistance(u, v, middle, end),
+  ]));
+  const ink = Math.min(1, Math.max(0, (0.039 - stroke) * size + 0.5));
+  const base = [41, 85, 246];
+  const mark = [250, 251, 255];
+  return [...base.map((value, channel) => Math.round(value + (mark[channel] - value) * ink)), Math.round(255 * edge)];
 }
 
-for (const size of [192, 512]) {
-  const png = encodePng(size, (x, y, s) => {
-    if (!roundedRectMask(x, y, s)) return [0, 0, 0, 0]; // transparent corners
-    const nx = (x / (s - 1)) * 2 - 1;
-    const ny = (y / (s - 1)) * 2 - 1;
-    return inHeart(nx, ny) ? [255, 255, 255, 255] : [79, 70, 229, 255]; // indigo-600
-  });
-  const out = path.join(dir, `icon-${size}.png`);
-  writeFileSync(out, png);
-  console.log(`wrote ${out} (${png.length} bytes)`);
+for (const [name, size, maskable] of [
+  ["icon-192.png", 192, false],
+  ["icon-512.png", 512, false],
+  ["catch-up-maskable-512.png", 512, true],
+]) {
+  writeFileSync(fileURLToPath(new URL(name, dir)), encodePng(size, (x, y) => drawIcon(x, y, size, maskable)));
 }

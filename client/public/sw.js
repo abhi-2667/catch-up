@@ -1,7 +1,7 @@
-// Hearth service worker: web push display + click routing + offline shell.
+// Catch Up service worker: web push display + click routing + offline shell.
 // Keep it tiny — it's the only code that runs when the tab is closed.
 
-const SHELL = "hearth-shell-v1";
+const SHELL = "hearth-shell-v4";
 
 // precache the app shell so the app opens offline
 self.addEventListener("install", (event) => {
@@ -18,7 +18,7 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== SHELL).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith("hearth-shell-") && k !== SHELL).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -65,16 +65,16 @@ self.addEventListener("push", (event) => {
   try {
     data = event.data ? event.data.json() : {};
   } catch {
-    data = { title: "Hearth", body: event.data ? event.data.text() : "" };
+    data = { title: "Catch Up", body: event.data ? event.data.text() : "" };
   }
   event.waitUntil(
-    self.registration.showNotification(data.title || "Hearth", {
+    self.registration.showNotification(data.title || "Catch Up", {
       body: data.body || "",
       icon: "/icon-192.png",
       badge: "/icon-192.png",
       // one notification per conversation; a new message replaces the old
-      tag: data.tag || "hearth",
-      data: { channelId: data.channelId },
+      tag: data.tag || "catch-up",
+      data: { channelId: data.channelId, followUpId: data.followUpId },
     })
   );
 });
@@ -82,17 +82,20 @@ self.addEventListener("push", (event) => {
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const channelId = event.notification.data?.channelId;
+  const followUpId = event.notification.data?.followUpId;
   event.waitUntil(
     (async () => {
       // focus an existing window if there is one, else open a fresh one
       const all = await clients.matchAll({ type: "window", includeUncontrolled: true });
       for (const client of all) {
         if ("focus" in client) {
-          client.postMessage({ type: "hearth:open-channel", channelId });
+          client.postMessage(followUpId ? { type: "catch-up:open-follow-up", followUpId } : { type: "hearth:open-channel", channelId });
           return client.focus();
         }
       }
-      return clients.openWindow(channelId ? `/c/${channelId}` : "/");
+      return clients.openWindow(followUpId
+        ? "/?followUp=" + encodeURIComponent(followUpId)
+        : channelId ? `/c/${channelId}` : "/");
     })()
   );
 });

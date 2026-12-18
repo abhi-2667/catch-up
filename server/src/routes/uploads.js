@@ -1,7 +1,7 @@
 import { Router } from "express";
 import multer from "multer";
 import crypto from "crypto";
-import { prisma } from "../prisma.js";
+import { unlink } from "node:fs/promises";
 import { authMiddleware } from "../middleware/auth.js";
 import {
   UPLOAD_DIR,
@@ -10,7 +10,8 @@ import {
   MAX_BYTES,
   sniffMime,
   mimeMatches,
-  removeUploadFile,
+  DATABASE_UPLOADS,
+  persistUpload,
 } from "../uploads.js";
 
 const router = Router();
@@ -37,12 +38,17 @@ const upload = multer({
 
 // POST /api/uploads — multipart { file } → { attachment }
 router.post("/", (req, res) => {
+  const expectedOwner = req.get("X-Catch-Up-Account");
+  if (expectedOwner && expectedOwner !== req.user.id) {
+    return res.status(409).json({ error: "Sign back in to the account that queued this file, then retry." });
+  }
   upload.single("file")(req, res, async (err) => {
     if (err) return res.status(400).json({ error: err.message });
     if (!req.file) return res.status(400).json({ error: "No file attached." });
     const f = req.file;
+    const discardStage = () => unlink(f.path).catch(() => {});
     if (!f.size) {
-      removeUploadFile(`/uploads/${f.filename}`);
+      await discardStage();
       return res.status(400).json({ error: "File is empty." });
     }
     try {
@@ -51,17 +57,16 @@ router.post("/", (req, res) => {
       // could be arbitrary content behind a safe extension.
       const actual = sniffMime(f.path);
       if (!mimeMatches(f.mimetype, actual)) {
-        removeUploadFile(`/uploads/${f.filename}`);
+        await discardStage();
         return res.status(400).json({ error: "File content doesn't match its type." });
       }
-      await prisma.upload.create({
-        data: {
-          filename: f.filename,
-          uploaderId: req.user.id,
-          mimeType: f.mimetype,
-          size: f.size,
-        },
-      });
+      await persistUpload({
+        filename: f.filename,
+        uploaderId: req.user.id,
+        mimeType: f.mimetype,
+        size: f.size,
+      }, f.path);
+      if (DATABASE_UPLOADS) await discardStage();
       res.status(201).json({
         attachment: {
           url: `/uploads/${f.filename}`,
@@ -71,7 +76,8 @@ router.post("/", (req, res) => {
         },
       });
     } catch (e) {
-      removeUploadFile(`/uploads/${f.filename}`);
+      await discardStage();
+      if (e.code === "UPLOAD_QUOTA") return res.status(413).json({ error: e.message });
       console.error("upload failed", e);
       res.status(500).json({ error: "Upload failed." });
     }

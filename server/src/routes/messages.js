@@ -1,12 +1,16 @@
 import { Router } from "express";
+import { z } from "zod";
 import { prisma } from "../prisma.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { markChannelRead } from "../receipts.js";
 import { deliverToChannel } from "../fanout.js";
-import { removeUploadFile } from "../uploads.js";
 import { canModerate, syncMentions, pollInclude } from "../messageOps.js";
+import { messageInclude, deletedMessageData, notifyMessageDeleted } from "../messageDeletion.js";
+import { directConversationBlocked } from "../social.js";
+import { decisionFields, decisionMembership, decisionSelect } from "../decisionOps.js";
 import {
   validate,
+  id,
   messageParams,
   channelParams,
   messageListQuery,
@@ -21,25 +25,6 @@ import {
 
 const router = Router();
 router.use(authMiddleware);
-
-const messageInclude = {
-  sender: { select: { id: true, username: true, avatarUrl: true } },
-  reactions: { include: { user: { select: { id: true, username: true } } } },
-  attachment: true,
-  pinner: { select: { id: true, username: true, avatarUrl: true } },
-  poll: pollInclude,
-  // quote-reply: the quoted message travels with the reply
-  replyTo: {
-    select: {
-      id: true,
-      content: true,
-      senderId: true,
-      createdAt: true,
-      isDeleted: true,
-      sender: { select: { id: true, username: true } },
-    },
-  },
-};
 
 function getIo(req) {
   try {
@@ -130,9 +115,7 @@ router.get("/search", validate({ query: messageSearchQuery }), async (req, res) 
   }
   const rows = await prisma.message.findMany({
     where: {
-      // SQLite's LIKE is case-insensitive for ASCII; if you switch the
-      // provider to PostgreSQL add `mode: "insensitive"` here.
-      content: { contains: q },
+      content: { contains: q, mode: "insensitive" },
       isDeleted: false,
       channelId: channelId ?? { in: myIds },
     },
@@ -153,7 +136,17 @@ router.get("/:channelId", validate({ params: channelParams, query: messageListQu
   const { channelId } = req.params;
   if (!(await ensureMember(meId, channelId))) return res.status(403).json({ error: "Not a member." });
   // limit is clamped and every cursor already validated as an ISO date/id
-  const { limit, before, beforeId, after, afterId, around } = req.validatedQuery;
+  const { limit, before, beforeId, after, afterId, around, afterSequence, throughSequence } = req.validatedQuery;
+
+  if (afterSequence !== undefined) {
+    const rows = await prisma.message.findMany({
+      where: { channelId, sequence: { gt: afterSequence, lte: throughSequence } },
+      orderBy: { sequence: "asc" },
+      take: limit + 1,
+      include: messageInclude,
+    });
+    return res.json({ messages: rows.slice(0, limit), hasMoreAfter: rows.length > limit });
+  }
 
   if (around) {
     const target = await prisma.message.findUnique({ where: { id: String(around) }, include: messageInclude });
@@ -161,8 +154,8 @@ router.get("/:channelId", validate({ params: channelParams, query: messageListQu
     // window of exactly `limit` messages centered on the target. Bounds are
     // (createdAt, id) tuples, not bare timestamps — messages sharing the
     // target's millisecond belong in the window and must not be skipped by a
-    // strict `lt`/`gt` timestamp comparison. (SQLite compares UUIDs as text;
-    // we only need SOME total order inside a shared millisecond.)
+    // strict `lt`/`gt` timestamp comparison. The ID breaks ties within the
+    // same millisecond.
     const half = Math.floor((limit - 1) / 2);
     const newerTake = limit - 1 - half;
     const [older, newer] = await Promise.all([
@@ -224,6 +217,7 @@ router.get("/:channelId", validate({ params: channelParams, query: messageListQu
     return res.json({ messages: rows.slice(0, limit), hasMoreAfter });
   }
 
+  let latestSequence;
   const where = { channelId };
   if (before) {
     const d = new Date(before);
@@ -233,6 +227,13 @@ router.get("/:channelId", validate({ params: channelParams, query: messageListQu
     where.OR = beforeId
       ? [{ createdAt: { lt: d } }, { createdAt: d, id: { lt: String(beforeId) } }]
       : [{ createdAt: { lt: d } }];
+  } else {
+    const channel = await prisma.channel.findUnique({
+      where: { id: channelId },
+      select: { lastMessageSequence: true },
+    });
+    latestSequence = channel?.lastMessageSequence ?? 0;
+    where.sequence = { lte: latestSequence };
   }
   // fetch one extra row to know whether older history remains
   const rows = await prisma.message.findMany({
@@ -243,7 +244,8 @@ router.get("/:channelId", validate({ params: channelParams, query: messageListQu
   });
   const hasMore = rows.length > limit;
   // newest N, returned oldest-first for rendering
-  res.json({ messages: rows.slice(0, limit).reverse(), hasMore });
+  const messages = rows.slice(0, limit).reverse();
+  res.json({ messages, hasMore, latestSequence });
 });
 
 // POST /api/messages/read-all — clear every unread badge in one call
@@ -297,6 +299,113 @@ router.get("/:channelId/pins", validate({ params: channelParams }), async (req, 
     include: messageInclude,
   });
   res.json({ pins });
+});
+
+router.get("/:channelId/decisions", validate({ params: channelParams }), async (req, res) => {
+  const id = req.params.channelId;
+  const membership = decisionMembership(req.user.id);
+  if (!await prisma.channel.findFirst({ where: { id, ...membership }, select: { id: true } })) {
+    return res.status(404).json({ error: "Group not found." });
+  }
+  const decisions = await prisma.message.findMany({
+    where: { channelId: id, channel: membership, decisionAt: { not: null }, isDeleted: false },
+    orderBy: [{ decisionAt: "desc" }, { id: "desc" }],
+    select: decisionSelect,
+  });
+  res.json({ decisions });
+});
+
+router.put("/:messageId/decision", validate({
+  params: messageParams, body: z.object({ marked: z.boolean() }),
+}), async (req, res) => {
+  const id = req.params.messageId;
+  const userId = req.user.id;
+  const { marked } = req.body;
+  const visible = { id, isDeleted: false, channel: decisionMembership(userId) };
+  const payload = await prisma.$transaction(async (tx) => {
+    // Keep concurrent mark/unmark requests in one order, with the first mark retaining its attribution.
+    await tx.$queryRaw`SELECT "id" FROM "Message" WHERE "id" = ${id} FOR UPDATE`;
+    const message = await tx.message.findFirst({
+      where: visible, select: { id: true, channelId: true, ...decisionFields },
+    });
+    if (!message) return null;
+    if (!marked && message.decisionAt && message.decisionById !== userId) {
+      const membership = await tx.channelMember.findUnique({
+        where: { userId_channelId: { userId, channelId: message.channelId } }, select: { role: true },
+      });
+      if (membership?.role !== "ADMIN" &&
+          !await tx.user.findFirst({ where: { id: userId, isAdmin: true }, select: { id: true } })) return false;
+    }
+    if (marked === !!message.decisionAt) return message;
+    const updated = await tx.message.updateMany({
+      where: visible,
+      data: marked ? { decisionAt: new Date(), decisionById: userId } : {
+        decisionAt: null, decisionById: null, decisionOwnerId: null, decisionDueOn: null, decisionCompletedAt: null,
+      },
+    });
+    if (!updated.count) return null;
+    return tx.message.findUnique({
+      where: { id }, select: { id: true, channelId: true, ...decisionFields },
+    });
+  });
+  if (payload === null) return res.status(404).json({ error: "Group message not found." });
+  if (payload === false) return res.status(403).json({ error: "Only the person who marked this decision or an admin can remove it." });
+  await deliverToChannel(getIo(req), payload.channelId, "message:decision", payload);
+  res.json(payload);
+});
+
+const decisionTaskBody = z.object({
+  ownerId: id.nullable().optional(),
+  dueOn: z.iso.date().refine((value) => !value.startsWith("0000")).nullable().optional(),
+  done: z.boolean().optional(),
+}).refine((value) => Object.values(value).some((field) => field !== undefined), "Choose a change.");
+
+router.put("/:messageId/decision-task", validate({ params: messageParams, body: decisionTaskBody }), async (req, res) => {
+  const userId = req.user.id;
+  const messageId = req.params.messageId;
+  const { ownerId, dueOn, done } = req.body;
+  const membership = decisionMembership(userId);
+  const result = await prisma.$transaction(async (tx) => {
+    const candidate = await tx.message.findFirst({
+      where: { id: messageId, decisionAt: { not: null }, isDeleted: false, channel: membership },
+      select: { channelId: true },
+    });
+    if (!candidate) return null;
+    // Membership removal uses the same channel lock before clearing assignments.
+    await tx.$queryRaw`SELECT "id" FROM "Channel" WHERE "id" = ${candidate.channelId} FOR NO KEY UPDATE`;
+    await tx.$queryRaw`SELECT "id" FROM "Message" WHERE "id" = ${messageId} FOR UPDATE`;
+    const decision = await tx.message.findFirst({
+      where: { id: messageId, decisionAt: { not: null }, isDeleted: false, channel: membership },
+      select: { id: true, channelId: true, ...decisionFields },
+    });
+    if (!decision) return null;
+    const member = await tx.channelMember.findUnique({
+      where: { userId_channelId: { userId, channelId: decision.channelId } }, select: { role: true },
+    });
+    const organizer = decision.decisionById === userId || member?.role === "ADMIN" ||
+      !!await tx.user.findFirst({ where: { id: userId, isAdmin: true }, select: { id: true } });
+    if (!organizer && (!(done !== undefined && decision.decisionOwnerId === userId) ||
+        ownerId !== undefined || dueOn !== undefined)) return { error: "Only the decision organizer can assign work; the owner can update its status.", status: 403 };
+    if (ownerId && !await tx.channelMember.findFirst({
+      where: { channelId: decision.channelId, userId: ownerId, hiddenAt: null }, select: { id: true },
+    })) return { error: "Choose a current group member.", status: 400 };
+    const changedOwner = ownerId !== undefined && ownerId !== decision.decisionOwnerId;
+    const updated = await tx.message.update({
+      where: { id: messageId },
+      data: {
+        decisionOwnerId: ownerId,
+        decisionDueOn: dueOn === undefined ? undefined : dueOn ? new Date(dueOn + "T00:00:00Z") : null,
+        decisionCompletedAt: done === undefined ? changedOwner ? null : undefined
+          : done ? decision.decisionCompletedAt ?? new Date() : null,
+      },
+      select: decisionSelect,
+    });
+    return updated;
+  });
+  if (!result) return res.status(404).json({ error: "Decision not found." });
+  if (result.error) return res.status(result.status).json({ error: result.error });
+  await deliverToChannel(getIo(req), result.channelId, "message:decision", result);
+  res.json({ decision: result });
 });
 
 // GET /api/messages/:channelId/media — every attachment in the room, newest
@@ -379,25 +488,10 @@ router.delete("/:messageId", validate({ params: messageParams }), async (req, re
   }
   const updated = await prisma.message.update({
     where: { id: messageId },
-    data: { isDeleted: true, content: "", updatedAt: new Date(), pinnedAt: null, pinnedById: null },
+    data: deletedMessageData(),
     include: messageInclude,
   });
-  // the bytes shouldn't outlive the message
-  if (existing.attachment) removeUploadFile(existing.attachment.url);
-  const payload = { id: updated.id, channelId: updated.channelId, message: updated };
-  await deliverToChannel(getIo(req), updated.channelId, "message_deleted", payload);
-  // a deleted message can't stay in the pins panel — retell the count so
-  // the sidebar glyph and open panels agree
-  if (existing.pinnedAt) {
-    const pins = await prisma.message.count({ where: { channelId: existing.channelId, pinnedAt: { not: null } } });
-    await deliverToChannel(getIo(req), existing.channelId, "message:pin", {
-      channelId: existing.channelId,
-      messageId,
-      pinned: false,
-      message: updated,
-      pins,
-    });
-  }
+  await notifyMessageDeleted(getIo(req), existing, updated);
   res.json({ message: updated });
 });
 
@@ -453,25 +547,26 @@ router.post("/:messageId/report", validate({ params: messageParams, body: report
   }
 });
 
-// POST /api/messages/:messageId/reactions — toggle emoji reaction { emoji }
-router.post("/:messageId/reactions", validate({ params: messageParams, body: reactionBody }), async (req, res) => {
+// Older clients toggle with POST. PUT sets the requested state and can be retried.
+router.post("/:messageId/reactions", validate({ params: messageParams, body: reactionBody }), changeReaction);
+router.put("/:messageId/reactions", validate({
+  params: messageParams, body: reactionBody.extend({ active: z.boolean() }),
+}), changeReaction);
+
+async function changeReaction(req, res) {
   const meId = req.user.id;
   const { messageId } = req.params;
   const emoji = req.body.emoji;
   const existing = await prisma.message.findUnique({ where: { id: messageId } });
-  if (!existing) return res.status(404).json({ error: "Message not found." });
+  if (!existing || existing.isDeleted) return res.status(404).json({ error: "Message not found." });
   if (!(await ensureMember(meId, existing.channelId))) return res.status(403).json({ error: "Not a member." });
-  const prev = await prisma.reaction.findUnique({
-    where: { messageId_userId_emoji: { messageId, userId: meId, emoji } },
-  });
-  let added;
-  if (prev) {
-    await prisma.reaction.delete({ where: { id: prev.id } });
-    added = false;
-  } else {
-    await prisma.reaction.create({ data: { messageId, userId: meId, emoji } });
-    added = true;
+  if (await directConversationBlocked(prisma, meId, existing.channelId)) {
+    return res.status(403).json({ error: "Direct messages are unavailable in this conversation." });
   }
+  const key = { messageId, userId: meId, emoji };
+  const added = req.body.active ?? !(await prisma.reaction.findUnique({ where: { messageId_userId_emoji: key } }));
+  if (added) await prisma.reaction.createMany({ data: [key], skipDuplicates: true });
+  else await prisma.reaction.deleteMany({ where: key });
   const reactions = await prisma.reaction.findMany({
     where: { messageId },
     include: { user: { select: { id: true, username: true } } },
@@ -479,7 +574,7 @@ router.post("/:messageId/reactions", validate({ params: messageParams, body: rea
   const payload = { messageId, channelId: existing.channelId, reactions, added, emoji, userId: meId };
   await deliverToChannel(getIo(req), existing.channelId, "reaction_updated", payload);
   res.json(payload);
-});
+}
 
 // ---- polls -----------------------------------------------------------------
 // Votes travel over REST (one round-trip per click) but the RESULT is

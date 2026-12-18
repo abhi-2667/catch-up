@@ -1,8 +1,11 @@
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { NotebookPen } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import { remarkMentions } from "../lib/mentions.js";
+import Avatar from "./Avatar.jsx";
 import PollCard from "./PollCard.jsx";
-const EmojiPicker = lazy(() => import("emoji-picker-react"));
+import ReactionSummary, { QuickReactionPicker, reactionName } from "./MessageReactions.jsx";
 import {
   Check,
   CheckCheck,
@@ -15,14 +18,16 @@ import {
   Info,
   X,
   MoreHorizontal,
-  Copy,
   SmilePlus,
+  Copy,
   Reply,
+  BookOpenCheck,
   Flag,
 } from "lucide-react";
 import { formatBytes } from "./MessageInput.jsx";
 import { api } from "../api.js";
 import { toast } from "../lib/toast.js";
+import { useFocusTrap } from "../lib/focusTrap.js";
 
 export function formatTime(iso) {
   try {
@@ -32,20 +37,6 @@ export function formatTime(iso) {
   }
 }
 
-function LazyEmojiPicker(props) {
-  const theme = document.documentElement.classList.contains("dark") ? "dark" : "light";
-  return (
-    <Suspense
-      fallback={
-        <div className="grid place-items-center" style={{ width: props.width, height: props.height }}>
-          <span className="h-6 w-6 animate-spin rounded-full border-2 border-line border-t-accent" />
-        </div>
-      }
-    >
-      <EmojiPicker theme={theme} {...props} />
-    </Suspense>
-  );
-}
 
 export function listStamp(iso) {
   if (!iso) return "";
@@ -102,35 +93,20 @@ export function TimeAgo({ iso }) {
 
 export function lastSeenText(lastSeen, status) {
   if (status === "ONLINE") return "Active now";
-  if (!lastSeen) return "Offline";
+  if (!lastSeen) return "Activity unavailable";
   return `Active ${timeAgo(lastSeen)}`;
 }
 
-const QUICK = ["❤️", "👍", "😂", "😮", "😢", "🙏"];
-
-const NAME_COLORS = [
-  "text-blue-400 font-bold",
-  "text-sky-400 font-bold",
-  "text-teal-400 font-bold",
-  "text-indigo-400 font-bold",
-  "text-cyan-400 font-bold",
-  "text-emerald-400 font-bold",
-  "text-amber-400 font-bold",
-];
-function nameColor(name) {
-  let h = 0;
-  const s = (name || "?").toLowerCase();
-  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
-  return NAME_COLORS[h % NAME_COLORS.length];
-}
 
 function groupReactions(reactions = [], meId) {
   const map = new Map();
   for (const r of reactions) {
     const g = map.get(r.emoji) ?? { emoji: r.emoji, count: 0, mine: false, users: [] };
     g.count += 1;
-    g.users.push(r.user?.username ?? "someone");
-    if (r.userId === meId || r.user?.id === meId) g.mine = true;
+    const userId = r.userId ?? r.user?.id;
+    const mine = userId === meId;
+    g.users.push({ id: userId, label: mine ? "You" : r.user?.username ? "@" + r.user.username : "Unknown user" });
+    if (mine) g.mine = true;
     map.set(r.emoji, g);
   }
   return [...map.values()];
@@ -169,27 +145,37 @@ export default function MessageBubble({
   canModerate = false,
   canPin = false,
   onTogglePin,
+  onMarkDecision,
   onReport,
+  onFollowUp,
+  isReadingPoint,
+  onReadingPointChange,
   onVotePoll,
   onClosePoll,
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(msg.content);
   const [actionsOpen, setActionsOpen] = useState(false);
-  const [pickerOpen, setPickerOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [info, setInfo] = useState(null);
   const [infoLoading, setInfoLoading] = useState(false);
-  const [reactInfoOpen, setReactInfoOpen] = useState(false);
-  const reactInfoRef = useRef(null);
-  const [toolBelow, setToolBelow] = useState(false);
+  const [showReactions, setShowReactions] = useState(false);
+  const [reactionTrigger, setReactionTrigger] = useState(null);
+  const closeReactionPicker = useCallback(() => setReactionTrigger(null), []);
+  const [reactionBusy, setReactionBusy] = useState(false);
+  const reactionRequest = useRef(false);
+  const canMarkDecision = onMarkDecision && (!msg.decisionAt || msg.decisionById === meId || canPin);
+  const decisionAction = msg.decisionAt ? "Remove decision mark" : "Mark as decision";
 
-  function placeToolbar(el) {
-    const scroller = el?.closest?.("[data-chat-scroll]");
-    if (!el || !scroller) return;
-    const gapTop = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-    setToolBelow(gapTop < 56);
-  }
+  const actionsRef = useRef(null);
+  const actionsTrigger = useRef(null);
+  useFocusTrap(actionsRef, actionsOpen);
+  useEffect(() => {
+    if (!actionsOpen) return;
+    const trigger = actionsTrigger.current;
+    actionsRef.current?.querySelector("button")?.focus();
+    return () => trigger?.focus({ preventScroll: true });
+  }, [actionsOpen]);
 
   const [imgRatio, setImgRatio] = useState(() => {
     const first = msg.attachment;
@@ -207,39 +193,32 @@ export default function MessageBubble({
       .finally(() => setInfoLoading(false));
   }
 
-  useEffect(() => {
-    if (!reactInfoOpen) return;
-    if (!msg.reactions?.length) {
-      setReactInfoOpen(false);
-      return;
-    }
-    function onDown(e) {
-      if (reactInfoRef.current && !reactInfoRef.current.contains(e.target)) setReactInfoOpen(false);
-    }
-    function onKey(e) {
-      if (e.key === "Escape") setReactInfoOpen(false);
-    }
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [reactInfoOpen, msg.reactions]);
-
   if (msg.isDeleted) {
     return (
-      <div className={`flex ${mine ? "justify-end" : "justify-start"}`}>
-        <div className="flex max-w-[78%] items-center gap-2 rounded-2xl border border-dashed border-line/70 bg-panel/30 px-3.5 py-1.5 text-[11.5px] italic text-muted">
-          <Trash2 size={13} className="shrink-0 opacity-50" aria-hidden />
-          This message was deleted.
+      <div className={`flex ${showSender ? "pl-10 sm:pl-12" : mine ? "justify-end" : "justify-start"}`}>
+        <div className="flex items-center gap-2 rounded-lg border border-dashed border-line px-3 py-1.5 font-mono text-[9.5px] uppercase tracking-[0.1em] text-muted/80">
+          <Trash2 size={11} className="shrink-0 opacity-60" aria-hidden />
+          Message deleted
         </div>
       </div>
     );
   }
 
   const groups = groupReactions(msg.reactions, meId);
-  const topGroup = groups.find((g) => g.mine) ?? [...groups].sort((a, b) => b.count - a.count)[0];
+  async function selectReaction(emoji) {
+    if (!onToggleReaction || reactionRequest.current) return;
+    reactionRequest.current = true;
+    setReactionBusy(true);
+    try {
+      await onToggleReaction(msg.id, emoji, !groups.some((group) => group.emoji === emoji && group.mine));
+      closeReactionPicker();
+    } catch (error) {
+      toast(error.message || "Couldn’t update the reaction.", "error");
+    } finally {
+      reactionRequest.current = false;
+      setReactionBusy(false);
+    }
+  }
 
   function save() {
     const text = draft.trim();
@@ -254,7 +233,7 @@ export default function MessageBubble({
 
   const att = msg.attachment ?? null;
   const attIsImg = !!att?.mimeType?.startsWith("image/");
-  const senderName = msg.sender?.username ?? "Unknown";
+  const senderName = mine ? (msg.sender?.username || meUsername) : msg.sender?.username ?? "Unknown";
 
   let imgBox;
   if (attIsImg && imgRatio) {
@@ -274,47 +253,53 @@ export default function MessageBubble({
   const imageOnly = attIsImg && !msg.poll && !(msg.content ?? "").trim();
   const bare = imageOnly && !editing && !msg.pinnedAt && !msg.replyTo && !(showSender && !grouped);
 
+  const metaTone = mine ? "text-on-accent/80" : "text-muted";
+
   return (
     <div
-      className={`group relative flex ${mine ? "justify-end" : "justify-start"} animate-bubble-in`}
-      onMouseEnter={(e) => placeToolbar(e.currentTarget)}
-      onFocusCapture={(e) => placeToolbar(e.currentTarget)}
+      className={`relative flex ${showSender ? "items-start gap-2.5 sm:gap-3" : mine ? "justify-end" : "justify-start"} animate-bubble-in`}
+      role="group"
+      aria-label={"Message from " + senderName}
     >
+      {showSender && (
+        <div className="mt-1.5 grid w-[30px] shrink-0 place-items-center sm:w-9">
+          {!grouped && (
+            <button type="button" onClick={() => onOpenProfile?.({ ...msg.sender, id: msg.senderId, username: senderName })}
+              aria-label={"View " + senderName + " profile"} className="rounded-full">
+              <Avatar user={{ ...msg.sender, username: senderName }} size={30} />
+            </button>
+          )}
+        </div>
+      )}
       <div
-        className={`relative min-w-0 max-w-[88%] ${bare ? "p-1" : "px-3.5 py-2"} text-[13.5px] leading-relaxed sm:max-w-[72%] transition-all ${
-          mine
-            ? "message-bubble--mine rounded-2xl rounded-tr-xs text-white"
-            : "rounded-2xl rounded-tl-xs border border-line/80 bg-panel/95 text-ink shadow-sm"
-        } ${msg.pending ? "opacity-75" : ""} ${msg.failed ? "ring-2 ring-red-400" : ""}`}
+        className={`relative min-w-0 ${showSender ? "max-w-[calc(100%_-_40px)] sm:max-w-[calc(100%_-_48px)]" : "max-w-[86%] sm:max-w-[76%]"} ${bare ? "p-1" : "px-3.5 py-2"} text-sm leading-relaxed ${
+          showSender
+            ? mine ? "group-message--mine rounded-lg border" : "rounded-lg border border-line bg-panel text-ink"
+            : mine ? "message-bubble--mine rounded-xl rounded-br-md border" : "rounded-xl rounded-bl-md border border-line bg-panel text-ink"
+        } ${msg.pending ? "opacity-70" : ""} ${msg.failed ? "ring-2 ring-danger/60" : ""}`}
       >
-        {!mine && showSender && !grouped && (
-          <button
-            type="button"
-            onClick={() => onOpenProfile?.(msg.sender)}
-            title={`View ${senderName}'s profile`}
-            className={`mb-1 block text-left text-[11.5px] hover:underline ${nameColor(senderName)}`}
-          >
-            {senderName}
-          </button>
+        {showSender && !grouped && (
+          <span className={`mb-0.5 block text-xs font-semibold ${mine ? "text-on-accent" : "text-accent-text"}`}>
+            {mine ? "You" : senderName}
+          </span>
         )}
 
-        {/* Reply Quote Banner */}
         {msg.replyTo && (
           <button
             type="button"
             onClick={() => onJumpToMessage?.(msg.channelId, msg.replyTo.id)}
             title="Jump to quoted message"
-            className={`mb-2 flex w-full items-start gap-2.5 rounded-xl border-l-[3px] px-3 py-1.5 text-left text-[11px] transition ${
+            className={`mb-1.5 flex w-full items-start gap-2 rounded-md border-l-2 px-2 py-1 text-left text-[11px] transition ${
               mine
-                ? "border-sky-300 bg-black/25 hover:bg-black/35"
-                : "border-blue-500 bg-raised/70 hover:bg-raised"
+                ? "border-on-accent/40 bg-black/15 hover:bg-black/25"
+                : "border-accent/50 bg-raised/60 hover:bg-raised"
             }`}
           >
             <span className="min-w-0 flex-1">
-              <span className={`block font-bold ${mine ? "text-sky-200" : nameColor(msg.replyTo.sender?.username)}`}>
+              <span className={`block font-semibold ${mine ? "text-on-accent" : "text-accent-text"}`}>
                 {msg.replyTo.sender?.username ?? "Unknown"}
               </span>
-              <span className={`block truncate ${mine ? "text-white/80" : "text-muted"}`}>
+              <span className={`block truncate ${mine ? "text-on-accent/80" : "text-muted"}`}>
                 {msg.replyTo.isDeleted ? "Message deleted" : msg.replyTo.content || "Attachment"}
               </span>
             </span>
@@ -323,52 +308,48 @@ export default function MessageBubble({
 
         {/* Attachment & Media */}
         {att && (
-          <div className={bare ? "" : "mb-2"}>
+          <div className={bare ? "" : "mb-1.5"}>
             {attIsImg ? (
-              <div
-                className="relative overflow-hidden rounded-xl bg-raised/40 border border-black/20"
+              <button type="button" onClick={() => onOpenImage?.(att)}
+                aria-label={`View image: ${att.name}`}
+                className={`chat-photo-trigger relative grid min-h-11 min-w-11 max-w-full cursor-pointer place-items-center overflow-hidden rounded-lg border ${
+                  mine ? "border-black/20" : "border-line"
+                }`}
                 style={imgBox ?? undefined}
               >
-                <button
-                  type="button"
-                  onClick={() => onOpenImage?.(att)}
-                  title={`${att.name} — click to enlarge`}
-                  className="block cursor-zoom-in"
-                >
-                  <img
-                    src={api.assetUrl(att.url)}
-                    alt={att.name}
-                    loading="lazy"
-                    decoding="async"
-                    onLoad={onImgLoad}
-                    className={`block transition hover:brightness-105 duration-200 ${
-                      imgRatio ? "h-full w-full object-cover" : "max-h-[min(48vh,340px)] w-auto max-w-full"
-                    }`}
-                  />
-                </button>
-              </div>
+                <img
+                  src={api.assetUrl(att.url)}
+                  alt={att.name}
+                  loading="lazy"
+                  decoding="async"
+                  onLoad={onImgLoad}
+                  className={`block ${
+                    imgRatio ? "absolute inset-0 h-full w-full object-contain" : "max-h-[min(48vh,340px)] w-auto max-w-full"
+                  }`}
+                />
+              </button>
             ) : (
               <a
                 href={api.assetUrl(att.url)}
                 download={att.name}
                 target="_blank"
                 rel="noreferrer"
-                className={`flex items-center gap-3 rounded-xl p-3 text-left transition ${
-                  mine ? "bg-black/20 hover:bg-black/30" : "bg-raised/70 hover:bg-raised border border-line/60"
+                className={`flex items-center gap-2.5 rounded-lg p-2.5 text-left transition ${
+                  mine ? "bg-black/15 hover:bg-black/25" : "border border-line bg-raised/50 hover:bg-raised"
                 }`}
               >
                 <span
-                  className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${
-                    mine ? "bg-white/20 text-white" : "bg-panel text-blue-400 ring-1 ring-blue-500/20"
+                  className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg ${
+                    mine ? "bg-on-accent/15 text-on-accent" : "bg-panel text-accent-text"
                   }`}
                 >
-                  <FileText size={20} />
+                  <FileText size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className={`block truncate text-[12.5px] font-bold ${mine ? "text-white" : "text-white"}`}>
+                  <span className={`block truncate text-[12px] font-semibold ${mine ? "text-on-accent" : "text-ink"}`}>
                     {att.name}
                   </span>
-                  <span className={`text-[10.5px] font-medium ${mine ? "text-sky-200" : "text-muted"}`}>
+                  <span className={`font-mono text-[9.5px] ${mine ? "text-on-accent/70" : "text-muted"}`}>
                     {formatBytes(att.size)}
                   </span>
                 </span>
@@ -396,20 +377,20 @@ export default function MessageBubble({
                   setDraft(msg.content);
                 }
               }}
-              className={`w-full resize-none rounded-xl border p-2.5 text-[13px] outline-none ${
+              className={`w-full resize-none rounded-lg border p-2.5 text-[13px] outline-none ${
                 mine
-                  ? "border-white/30 bg-black/30 text-white placeholder:text-white/50 focus:border-white"
-                  : "border-line bg-raised text-ink placeholder:text-muted/60 focus:border-blue-500"
+                  ? "border-on-accent/30 bg-black/20 text-on-accent placeholder:text-on-accent/50 focus:border-on-accent/60"
+                  : "border-line bg-app text-ink placeholder:text-muted/60 focus:border-accent"
               }`}
             />
-            <div className="mt-2 flex justify-end gap-2">
+            <div className="mt-1.5 flex justify-end gap-1.5">
               <button
                 onClick={() => {
                   setEditing(false);
                   setDraft(msg.content);
                 }}
-                className={`rounded-lg px-3 py-1 text-[11px] font-semibold transition ${
-                  mine ? "text-white/80 hover:bg-white/10" : "text-muted hover:bg-hover hover:text-white"
+                className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                  mine ? "text-on-accent/80 hover:bg-white/10" : "text-muted hover:bg-hover hover:text-ink"
                 }`}
               >
                 Cancel
@@ -417,8 +398,8 @@ export default function MessageBubble({
               <button
                 onClick={save}
                 disabled={!draft.trim() && !msg.attachment}
-                className={`rounded-lg px-3 py-1 text-[11px] font-bold text-white transition disabled:opacity-40 ${
-                  mine ? "bg-white/25 hover:bg-white/35" : "bg-blue-600 hover:bg-blue-500"
+                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-40 ${
+                  mine ? "bg-on-accent/20 text-on-accent hover:bg-on-accent/30" : "bg-accent text-on-accent hover:bg-accent-hover"
                 }`}
               >
                 Save
@@ -439,13 +420,13 @@ export default function MessageBubble({
                     return (
                       <span
                         title={isMe ? `You were mentioned by @${name}` : `@${name}`}
-                        className={`mx-0.5 rounded-md px-1.5 py-0.5 text-[0.95em] font-bold ${
+                        className={`mx-0.5 rounded-[4px] px-1 py-px text-[0.95em] font-semibold ${
                           isMe
                             ? mine
-                              ? "bg-white/25 text-white shadow-xs"
-                              : "bg-blue-600/20 text-blue-300 ring-1 ring-blue-500/30"
+                              ? "bg-on-accent/20 text-on-accent"
+                              : "bg-accent/15 text-accent-text ring-1 ring-accent/25"
                             : mine
-                              ? "bg-white/15 text-white/95"
+                              ? "bg-white/10 text-on-accent"
                               : "bg-raised text-ink/90"
                         }`}
                       >
@@ -478,383 +459,260 @@ export default function MessageBubble({
           />
         )}
 
-        {/* Reactions popup & badge */}
         {groups.length > 0 && !editing && (
-          <div ref={reactInfoRef} className="contents" onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              onClick={() => setReactInfoOpen((v) => !v)}
-              title={`Reactions — ${groups.map((g) => `${g.emoji} ${g.count}`).join(", ")}`}
-              aria-label="Show who reacted"
-              aria-expanded={reactInfoOpen}
-              className={`absolute -bottom-2.5 z-20 flex items-center gap-1.5 rounded-full border border-blue-500/25 bg-panel/95 px-2 py-0.5 shadow-md backdrop-blur-md transition hover:scale-105 active:scale-95 ${
-                mine ? "right-2" : "left-2"
-              }`}
-            >
-              <span className="text-[12px] leading-none">{topGroup.emoji}</span>
-              <span className="text-[10.5px] font-extrabold tabular-nums text-blue-300">{topGroup.count}</span>
+          <div className="reaction-bar" aria-label="Message reactions">
+            {groups.map(({ emoji, count, mine: selected }) => (
+              <button key={emoji} type="button" className="reaction-chip" disabled={reactionBusy || !onToggleReaction}
+                onClick={() => selectReaction(emoji)} aria-pressed={selected} aria-label={reactionName(emoji) + " reaction, " + count}>
+                <span aria-hidden="true">{emoji}</span><span>{count}</span>
+              </button>
+            ))}
+            <button type="button" className="reaction-people" onClick={() => setShowReactions(true)}>
+              Who reacted
             </button>
-
-            {reactInfoOpen && (
-              <div
-                role="menu"
-                aria-label="Reactions"
-                className={`menu absolute bottom-full z-30 mb-2 w-56 border border-blue-500/20 ${
-                  mine ? "right-0" : "left-0"
-                }`}
-              >
-                <p className="px-2.5 pb-1 pt-1 text-[9.5px] font-bold uppercase tracking-[0.14em] text-blue-400">
-                  Reactions
-                </p>
-                {groups.map((g) => (
-                  <button
-                    key={g.emoji}
-                    type="button"
-                    role="menuitem"
-                    onClick={() => onToggleReaction?.(msg.id, g.emoji)}
-                    title={g.users.join(", ")}
-                    className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left transition hover:bg-hover ${
-                      g.mine ? "text-blue-300 font-semibold" : "text-ink/90"
-                    }`}
-                  >
-                    <span className="text-base leading-none">{g.emoji}</span>
-                    <span className="w-5 shrink-0 text-center text-[11px] font-bold tabular-nums text-muted">
-                      {g.count}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-[11px] text-muted">{g.users.join(", ")}</span>
-                    {g.mine && <Check size={13} className="shrink-0 text-blue-400" />}
-                  </button>
-                ))}
-              </div>
-            )}
           </div>
         )}
+        {showReactions && <ReactionSummary groups={groups} onClose={() => setShowReactions(false)} />}
 
+        {isReadingPoint && (
+          <p className="mt-1.5 inline-flex items-center gap-1.5 text-xs text-muted">
+            <BookOpenCheck size={13} aria-hidden="true" /> Your reading spot
+          </p>
+        )}
+
+        {msg.decisionAt && !msg.isDeleted && (
+          <p className="mt-1.5 inline-flex items-center gap-1.5 text-xs font-semibold text-accent-text">
+            <Flag size={12} aria-hidden="true" /> Group decision
+          </p>
+        )}
         {msg.pinnedAt && (
           <div
-            className={`mt-1.5 inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wider ${
-              mine ? "bg-white/20 text-white" : "border border-blue-500/30 bg-blue-600/15 text-blue-300"
+            className={`mt-1.5 inline-flex items-center gap-1 rounded-[4px] px-1.5 py-px font-mono text-[8.5px] uppercase tracking-[0.1em] ${
+              mine ? "bg-black/15 text-on-accent/90" : "border border-accent/25 text-accent-text"
             }`}
             title="Pinned message"
           >
-            <Pin size={10} /> Pinned
+            <Pin size={9} /> Pinned
           </div>
         )}
 
+        {msg.queuedFileName && <p className="mt-1 flex items-center gap-1 text-xs"><FileText size={13} />{msg.queuedFileName}</p>}
         {/* Timestamp and Delivery Receipts */}
         <div
-          className={`flex items-center gap-1.5 text-[10px] ${bare ? "px-2.5" : ""} mt-1 font-medium ${
-            mine ? "justify-end text-white/70" : "text-muted"
-          }`}
+          className={`mt-0.5 flex items-center gap-1.5 text-[11px] tabular-nums ${bare ? "px-2" : ""} ${metaTone}`}
         >
           <span className="tabular-nums">{formatTime(msg.createdAt)}</span>
-          {msg.isEdited && <span className="italic opacity-80">edited</span>}
+          {msg.isEdited && <span className="italic">edited</span>}
           {msg.pending && (
-            <span className="inline-flex items-center gap-1 italic text-sky-200">
-              <Loader2 size={11} className="animate-spin" /> sending…
+            <span className="inline-flex items-center gap-1 italic">
+              <Loader2 size={10} aria-hidden="true" /> Queued
             </span>
           )}
           {mine &&
             !msg.pending &&
+            !msg.failed &&
             (msg.isRead ? (
-              <CheckCheck size={15} className="text-sky-300 font-bold" aria-label="Read" />
+              <CheckCheck size={13} className="text-on-accent" aria-label="Read" />
             ) : (
-              <Check size={14} className="text-white/60" aria-label="Delivered" />
+              <Check size={12} className={mine ? "text-on-accent/60" : "text-muted"} aria-label="Sent" />
             ))}
+          {canAct && (
+            <div role="group" aria-label="Quick message actions" className={`message-quick-actions ml-auto flex shrink-0 items-center ${mine ? "message-quick-actions--mine" : ""}`}>
+              {onQuote && (
+                <button type="button" aria-label="Reply" title="Reply" onClick={() => onQuote(msg)}>
+                  <Reply size={15} aria-hidden="true" />
+                </button>
+              )}
+              {onToggleReaction && (
+                <button type="button" aria-label="Add reaction" title="Add reaction" aria-haspopup="dialog"
+                  aria-expanded={!!reactionTrigger} onClick={(event) => setReactionTrigger(event.currentTarget)}>
+                  <SmilePlus size={15} aria-hidden="true" />
+                </button>
+              )}
+              <button type="button" ref={actionsTrigger} aria-haspopup="dialog" aria-label="Message options" title="More actions"
+                aria-expanded={actionsOpen} className="message-options" onClick={() => setActionsOpen(true)}>
+                <MoreHorizontal size={16} aria-hidden="true" />
+              </button>
+            </div>
+          )}
         </div>
+        {canAct && reactionTrigger && (
+          <QuickReactionPicker trigger={reactionTrigger} groups={groups} busy={reactionBusy}
+            onSelect={selectReaction} onClose={closeReactionPicker} />
+        )}
 
         {/* Failed send banner */}
         {msg.failed && (
-          <div className="mt-2 flex items-center justify-end gap-2 border-t border-white/20 pt-1.5 text-[10px]">
-            <span className="font-bold text-red-200">Delivery failed</span>
+          <div className="mt-1.5 flex items-center justify-end gap-2 border-t border-on-accent/20 pt-1.5 text-[10px]">
+            <span className="font-semibold text-on-accent/90" title={msg.outboxError || undefined}>Not delivered</span>
             <button
               onClick={() => onRetry?.(msg)}
-              className="inline-flex items-center gap-1 rounded-lg bg-red-500 px-2.5 py-0.5 font-bold text-white transition hover:bg-red-600"
+              className="inline-flex items-center gap-1 rounded bg-danger px-2 py-0.5 font-semibold text-app transition hover:brightness-110"
             >
-              <RotateCcw size={11} /> Retry
+              <RotateCcw size={10} /> Retry
             </button>
             <button
               onClick={() => onDiscard?.(msg.clientId)}
-              className="text-white/70 hover:text-white"
+              className="text-on-accent/70 hover:text-on-accent"
             >
               Discard
             </button>
           </div>
         )}
 
-        {/* Desktop Hover Action Capsule Toolbar */}
-        {canAct && (
-          <div
-            className={`absolute z-20 hidden items-center gap-1 rounded-2xl border border-blue-500/25 bg-panel/95 p-1 shadow-2xl backdrop-blur-xl md:group-hover:flex md:group-focus-within:flex ${
-              toolBelow ? "top-full mt-1.5" : "-top-9"
-            } ${mine ? "right-0" : "left-0"}`}
-            role="toolbar"
-            aria-label="Message actions"
-          >
-            {QUICK.slice(0, 5).map((e) => (
-              <button
-                key={e}
-                title={`React ${e}`}
-                onClick={() => onToggleReaction?.(msg.id, e)}
-                className="rounded-lg px-1.5 py-0.5 text-base transition hover:scale-125 hover:bg-hover active:scale-95"
-              >
-                {e}
-              </button>
-            ))}
-            <button
-              title="More reactions"
-              aria-label="More reactions"
-              aria-expanded={pickerOpen}
-              onClick={() => setPickerOpen((o) => !o)}
-              className={`grid h-7 w-7 place-items-center rounded-lg transition ${
-                pickerOpen ? "bg-hover text-white" : "text-muted hover:bg-hover hover:text-white"
-              }`}
-            >
-              <SmilePlus size={16} />
-            </button>
-            {pickerOpen && (
-              <>
-                <div className="fixed inset-0 z-0" onClick={() => setPickerOpen(false)} />
-                <div className="absolute left-0 top-full z-20 mt-2 overflow-hidden rounded-2xl border border-blue-500/25 shadow-2xl animate-pop-in">
-                  <LazyEmojiPicker
-                    width={320}
-                    height={380}
-                    lazyLoadEmojis
-                    skinTonesDisabled
-                    previewConfig={{ showPreview: false }}
-                    onEmojiClick={(e) => {
-                      onToggleReaction?.(msg.id, e.emoji);
-                      setPickerOpen(false);
-                    }}
-                  />
-                </div>
-              </>
-            )}
-
-            <span className="mx-0.5 h-4 w-px bg-line/80" />
-
-            <button
-              title="Reply"
-              aria-label="Reply"
-              onClick={() => onQuote?.(msg)}
-              className="grid h-7 w-7 place-items-center rounded-lg text-muted transition hover:bg-hover hover:text-white"
-            >
-              <Reply size={16} />
-            </button>
-            {msg.content && (
-              <button
-                title="Copy text"
-                aria-label="Copy message text"
-                onClick={() => copyText(msg.content)}
-                className="grid h-7 w-7 place-items-center rounded-lg text-muted transition hover:bg-hover hover:text-white"
-              >
-                <Copy size={16} />
-              </button>
-            )}
-            {canPin && (
-              <button
-                title={msg.pinnedAt ? "Unpin message" : "Pin for everyone"}
-                aria-label={msg.pinnedAt ? "Unpin message" : "Pin message"}
-                onClick={() => onTogglePin?.(msg.id, !msg.pinnedAt)}
-                className={`grid h-7 w-7 place-items-center rounded-lg transition ${
-                  msg.pinnedAt ? "bg-blue-600/20 text-blue-400" : "text-muted hover:bg-hover hover:text-white"
-                }`}
-              >
-                <Pin size={15} />
-              </button>
-            )}
-            {!mine && onReport && (
-              <button
-                title="Report message"
-                aria-label="Report message"
-                onClick={() => onReport(msg.id)}
-                className="grid h-7 w-7 place-items-center rounded-lg text-muted transition hover:bg-red-500/15 hover:text-red-400"
-              >
-                <Flag size={15} />
-              </button>
-            )}
-            {mine && (
-              <>
-                <button
-                  title="Message info"
-                  aria-label="Message info"
-                  onClick={openInfo}
-                  className="grid h-7 w-7 place-items-center rounded-lg text-muted transition hover:bg-hover hover:text-white"
-                >
-                  <Info size={16} />
+        {actionsOpen && createPortal(
+          <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/55 sm:items-center sm:p-4"
+            onClick={(event) => { if (event.target === event.currentTarget) setActionsOpen(false); }}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              event.stopPropagation();
+              setActionsOpen(false);
+            }}>
+            <section ref={actionsRef} role="dialog" aria-modal="true" aria-label="Message actions"
+              className="slim-scroll max-h-[85dvh] w-full max-w-sm overflow-auto rounded-t-2xl border border-line bg-panel px-3 pt-3 pb-[max(.75rem,env(safe-area-inset-bottom))] shadow-pop sm:rounded-xl">
+              <header className="mb-2 flex items-center justify-between border-b border-line px-2 pb-2">
+                <h3 className="text-sm font-semibold text-ink">Message actions</h3>
+                <button type="button" onClick={() => setActionsOpen(false)} className="icon-btn" aria-label="Close message actions">
+                  <X size={17} aria-hidden="true" />
                 </button>
-                {!msg.poll && (
-                  <button
-                    title="Edit"
-                    aria-label="Edit message"
-                    onClick={() => {
-                      setDraft(msg.content);
-                      setEditing(true);
-                    }}
-                    className="grid h-7 w-7 place-items-center rounded-lg text-muted transition hover:bg-hover hover:text-white"
-                  >
-                    <Pencil size={15} />
+              </header>
+              <div className="message-action-list">
+                {onFollowUp && (
+                  <button type="button" className="menu-item" onClick={() => {
+                    setActionsOpen(false);
+                    onFollowUp(msg.id);
+                  }}>
+                    <NotebookPen size={15} /> Save as follow-up
                   </button>
                 )}
-              </>
-            )}
-            {(mine || canModerate) && (
-              <button
-                title={mine ? "Delete" : "Delete (moderator)"}
-                aria-label="Delete message"
-                onClick={() => onDelete?.(msg.id)}
-                className="grid h-7 w-7 place-items-center rounded-lg text-muted transition hover:bg-red-500/15 hover:text-red-400"
-              >
-                <Trash2 size={15} />
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Mobile quick actions trigger */}
-        {canAct && (
-          <div className={`absolute -bottom-2.5 md:hidden ${mine ? "left-1.5" : "right-1.5"}`}>
-            <button
-              onClick={() => setActionsOpen((o) => !o)}
-              aria-label="Message options"
-              aria-expanded={actionsOpen}
-              className="grid h-6 w-6 place-items-center rounded-full border border-line bg-panel text-muted shadow-sm backdrop-blur transition hover:text-white active:scale-95"
-            >
-              <MoreHorizontal size={13} />
-            </button>
-            {actionsOpen && (
-              <>
-                <div className="fixed inset-0 z-20" onClick={() => setActionsOpen(false)} />
-                <div className={`menu absolute bottom-8 z-30 w-48 animate-pop-in border border-blue-500/25 ${mine ? "left-0" : "right-0"}`}>
-                  <div className="grid grid-cols-6 gap-1 px-1.5 py-1">
-                    {QUICK.map((e) => (
-                      <button
-                        key={e}
-                        onClick={() => {
-                          onToggleReaction?.(msg.id, e);
-                          setActionsOpen(false);
-                        }}
-                        className="rounded-lg py-1 text-lg hover:bg-hover"
-                      >
-                        {e}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="my-1 h-px bg-line/80" />
+                {onReadingPointChange && (
+                  <button type="button" className="menu-item reading-action" aria-pressed={!!isReadingPoint} onClick={() => {
+                    setActionsOpen(false);
+                    onReadingPointChange(msg.id);
+                  }}>
+                    <BookOpenCheck size={15} /> Save reading spot
+                  </button>
+                )}
+                {msg.content && (
                   <button
                     onClick={() => {
-                      onQuote?.(msg);
+                      copyText(msg.content);
                       setActionsOpen(false);
                     }}
-                    className="menu-item py-2"
+                    className="menu-item"
                   >
-                    <Reply size={16} /> Reply
+                    <Copy size={15} /> Copy
                   </button>
-                  {msg.content && (
-                    <button
-                      onClick={() => {
-                        copyText(msg.content);
-                        setActionsOpen(false);
-                      }}
-                      className="menu-item py-2"
-                    >
-                      <Copy size={16} /> Copy
-                    </button>
-                  )}
-                  {canPin && (
-                    <button
-                      onClick={() => {
-                        onTogglePin?.(msg.id, !msg.pinnedAt);
-                        setActionsOpen(false);
-                      }}
-                      className="menu-item py-2"
-                    >
-                      <Pin size={16} /> {msg.pinnedAt ? "Unpin" : "Pin"}
-                    </button>
-                  )}
-                  {mine && (
-                    <>
-                      {!msg.poll && (
-                        <button
-                          onClick={() => {
-                            setDraft(msg.content);
-                            setEditing(true);
-                            setActionsOpen(false);
-                          }}
-                          className="menu-item py-2"
-                        >
-                          <Pencil size={16} /> Edit
-                        </button>
-                      )}
+                )}
+                {canMarkDecision && (
+                  <button type="button" className="menu-item" onClick={() => {
+                    setActionsOpen(false);
+                    onMarkDecision(msg.id, !msg.decisionAt);
+                  }}><Flag size={15} aria-hidden="true" /> {decisionAction}</button>
+                )}
+                {canPin && (
+                  <button
+                    type="button"
+                    aria-label={msg.pinnedAt ? "Unpin message" : "Pin message"}
+                    onClick={() => {
+                      onTogglePin?.(msg.id, !msg.pinnedAt);
+                      setActionsOpen(false);
+                    }}
+                    className="menu-item"
+                  >
+                    <Pin size={15} /> {msg.pinnedAt ? "Unpin" : "Pin"}
+                  </button>
+                )}
+                {mine && (
+                  <>
+                    {!msg.poll && (
                       <button
                         onClick={() => {
-                          openInfo();
+                          setDraft(msg.content);
+                          setEditing(true);
+                          setActionsOpen(false);
                         }}
-                        className="menu-item py-2"
+                        className="menu-item"
                       >
-                        <Info size={16} /> Info
+                        <Pencil size={15} /> Edit
                       </button>
-                    </>
-                  )}
-                  {(mine || canModerate) && (
+                    )}
                     <button
                       onClick={() => {
-                        onDelete?.(msg.id);
-                        setActionsOpen(false);
+                        openInfo();
                       }}
-                      className="menu-item text-red-400 hover:bg-red-500/10"
+                      className="menu-item"
                     >
-                      <Trash2 size={16} /> Delete
+                      <Info size={15} /> Info
                     </button>
-                  )}
-                </div>
-              </>
-            )}
-          </div>
+                  </>
+                )}
+                {!mine && onReport && (
+                  <button type="button" className="menu-item text-danger hover:bg-danger/10" onClick={() => {
+                    setActionsOpen(false);
+                    onReport(msg.id);
+                  }}><Flag size={15} aria-hidden="true" /> Report message</button>
+                )}
+                {(mine || canModerate) && (
+                  <button
+                    onClick={() => {
+                      onDelete?.(msg.id);
+                      setActionsOpen(false);
+                    }}
+                    className="menu-item text-danger hover:bg-danger/10"
+                  >
+                    <Trash2 size={15} /> Delete
+                  </button>
+                )}
+              </div>
+            </section>
+          </div>,
+          document.body
         )}
       </div>
 
       {/* Message Info Modal */}
       {infoOpen && (
         <div
-          className="fixed inset-0 z-50 grid place-items-center bg-black/70 p-4 backdrop-blur-md animate-fade-in"
+          className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4 animate-fade-in"
           onClick={() => setInfoOpen(false)}
           role="dialog"
           aria-modal="true"
           aria-label="Message info"
         >
           <div
-            className="frosted-card w-full max-w-sm rounded-[24px] border border-blue-500/25 p-6 shadow-2xl animate-pop-in"
+            className="dialog-panel w-full max-w-sm p-5 animate-pop-in"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-line/70 pb-3">
-              <h3 className="text-[14px] font-bold text-white">Delivery Details</h3>
+            <div className="flex items-center justify-between border-b border-line pb-3">
+              <div>
+                <p className="eyebrow">Delivery</p>
+                <h3 className="mt-1 text-[14px] font-semibold text-ink">Message details</h3>
+              </div>
               <button type="button" onClick={() => setInfoOpen(false)} className="icon-btn-sm" aria-label="Close">
-                <X size={18} />
+                <X size={17} />
               </button>
             </div>
             {infoLoading ? (
               <div className="space-y-2.5 py-6">
-                <div className="skeleton h-3.5 w-3/4 rounded-full" />
-                <div className="skeleton h-3.5 w-1/2 rounded-full" />
-                <div className="skeleton h-3.5 w-2/3 rounded-full" />
+                <div className="skeleton h-3 w-3/4 rounded" />
+                <div className="skeleton h-3 w-1/2 rounded" />
+                <div className="skeleton h-3 w-2/3 rounded" />
               </div>
             ) : !info ? (
               <p className="py-6 text-center text-[12px] text-muted">Couldn't load message receipts.</p>
             ) : (
               <div className="mt-4 space-y-4">
                 <div>
-                  <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-emerald-400">
-                    Read by ({info.readBy.length})
-                  </p>
+                  <p className="eyebrow">Read by ({info.readBy.length})</p>
                   {info.readBy.length === 0 ? (
                     <p className="mt-1.5 text-[12px] text-muted">Unread by members.</p>
                   ) : (
                     <ul className="mt-2 space-y-1.5">
                       {info.readBy.map((r) => (
                         <li key={r.userId} className="flex items-baseline justify-between gap-2 text-[12px]">
-                          <span className="font-semibold text-white">{r.username}</span>
-                          <span className="text-[10px] tabular-nums text-muted">
+                          <span className="font-medium text-ink">{r.username}</span>
+                          <span className="font-mono text-[9.5px] tabular-nums text-muted">
                             {formatTime(r.readAt)} · <TimeAgo iso={r.readAt} />
                           </span>
                         </li>
@@ -862,16 +720,14 @@ export default function MessageBubble({
                     </ul>
                   )}
                 </div>
-                <div>
-                  <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-blue-400">
-                    Delivered to ({info.deliveredTo.length})
-                  </p>
+                <div className="border-t border-line pt-3">
+                  <p className="eyebrow">Delivered to ({info.deliveredTo.length})</p>
                   {info.deliveredTo.length === 0 ? (
                     <p className="mt-1.5 text-[12px] text-muted">Everyone has seen this.</p>
                   ) : (
                     <ul className="mt-2 space-y-1">
                       {info.deliveredTo.map((u) => (
-                        <li key={u.userId} className="text-[12px] font-medium text-white">
+                        <li key={u.userId} className="text-[12px] text-ink">
                           {u.username}
                         </li>
                       ))}

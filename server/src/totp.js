@@ -102,7 +102,7 @@ export function verifyTotp(secret, code, window = 1) {
 }
 
 // otpauth:// URI the QR code encodes; also copy-pasteable into any app.
-export function otpauthUri(username, secret, issuer = "Hearth") {
+export function otpauthUri(username, secret, issuer = "Catch Up") {
   return (
     `otpauth://totp/${encodeURIComponent(issuer)}:${encodeURIComponent(username)}` +
     `?secret=${secret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`

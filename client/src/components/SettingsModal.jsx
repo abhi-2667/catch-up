@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import {
-  X,
   Bell,
   ShieldCheck,
   Trash2,
@@ -12,22 +12,68 @@ import {
   VolumeX,
   Moon,
   Sun,
+  Monitor,
   Ban,
   LogOut,
   ArrowLeft,
+  Loader2,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext.jsx";
 import { api } from "../api.js";
 import { toast } from "../lib/toast.js";
 import { confirmDialog } from "../lib/confirm.js";
 import { notificationsState, enableNotifications, disableNotifications } from "../lib/push.js";
+import { profileLink } from "../lib/profileLink.js";
 import { isMuted, setMuted } from "../lib/sound.js";
-import { isDark, setTheme } from "../lib/theme.js";
+import { getTheme, setTheme } from "../lib/theme.js";
 import Avatar from "./Avatar.jsx";
+
+/* ------------------------------------------------------------------ */
+/* Shared bits                                                         */
+/* ------------------------------------------------------------------ */
+
+function Section({ title, hint, action, children }) {
+  return (
+    <section>
+      <div className="flex items-baseline justify-between gap-3">
+        <h3 className="font-display text-sm font-semibold text-ink">{title}</h3>
+        {action}
+      </div>
+      {hint && <p className="mt-1.5 text-sm leading-relaxed text-muted">{hint}</p>}
+      <div className="mt-2.5">{children}</div>
+    </section>
+  );
+}
+
+function Toggle({ on, onChange, disabled, label }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => onChange(!on)}
+      className={`relative h-[22px] w-[38px] shrink-0 rounded-full transition-colors disabled:opacity-50 ${
+        on ? "bg-accent" : "bg-line"
+      }`}
+    >
+      <span
+        className={`absolute top-[3px] h-4 w-4 rounded-full bg-panel shadow-sm transition-all ${
+          on ? "left-[19px]" : "left-[3px]"
+        }`}
+      />
+    </button>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Notifications                                                       */
+/* ------------------------------------------------------------------ */
 
 function NotificationsTab() {
   // one flag + one push subscription drive BOTH surfaces (in-tab alerts and
-  // web push) — see lib/push.js; the Sidebar bell flips the same state
+  // web push) — see lib/push.js
   const [state, setState] = useState({ supported: true, permission: "default", subscribed: false, enabled: false });
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -71,53 +117,39 @@ function NotificationsTab() {
 
   if (!supported) {
     return (
-      <div className="rounded-xl border border-line bg-raised/40 px-4 py-3 text-[11.5px] text-muted  dark:bg-raised/30 dark:text-muted">
-        This browser doesn't support web push notifications.
-      </div>
+      <p className="rounded-lg border border-line bg-app px-4 py-3 text-[11.5px] text-muted">
+        This browser doesn’t support web push notifications.
+      </p>
     );
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-start justify-between gap-4 rounded-xl border border-line bg-raised/40 px-4 py-3.5  dark:bg-raised/30">
+    <div className="space-y-3">
+      <div className="flex items-start justify-between gap-4 rounded-lg border border-line bg-panel px-4 py-3.5">
         <div className="min-w-0">
-          <p className="text-[11.5px] font-semibold text-ink">Browser notifications</p>
-          <p className="mt-0.5 text-[10.5px] leading-relaxed text-muted">
-            Get pinged when someone messages you and Hearth isn't in view. Muted conversations stay quiet.
+          <p className="text-sm font-semibold text-ink">Browser notifications</p>
+          <p className="mt-1 text-[11px] leading-relaxed text-muted">
+            Get a ping for new messages while Catch Up is in the background.
           </p>
           {permission === "denied" && (
-            <p className="mt-1.5 text-[10.5px] font-medium text-red-600 dark:text-red-400">
+            <p className="mt-1.5 text-[11px] font-medium text-danger">
               Blocked in your browser settings — re-enable it there first.
             </p>
           )}
         </div>
-        <button
-          type="button"
-          onClick={on ? disable : enable}
-          disabled={busy || loading || permission === "denied"}
-          className={`relative h-7 w-12 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
-            on ? "bg-ok" : "bg-raised "
-          }`}
-          role="switch"
-          aria-checked={on}
-          aria-label="Browser notifications"
-        >
-          <span
-            className={`absolute top-0.5 h-6 w-6 rounded-full bg-panel shadow transition-transform ${
-              on ? "translate-x-[22px]" : "translate-x-0.5"
-            }`}
-          />
-        </button>
+        <Toggle on={on} onChange={(next) => (next ? enable() : disable())} disabled={busy || loading || permission === "denied"} label="Browser notifications" />
       </div>
-      <p className="text-[10.5px] leading-relaxed text-muted">
-        Notifications arrive through a service worker, so they work even when the tab is closed. Turning this
-        off unsubscribes this browser immediately.
+      <p className="text-[11px] leading-relaxed text-muted">
+        {subscribed ? "This browser can receive notifications with Catch Up closed." : "Background delivery needs browser notification permission and push enabled on the server."}
       </p>
     </div>
   );
 }
 
-// ---- Security: device sessions + two-factor auth --------------------------
+/* ------------------------------------------------------------------ */
+/* Security: device sessions + two-factor auth + password              */
+/* ------------------------------------------------------------------ */
+
 function deviceLabel(ua) {
   if (!ua) return "Unknown device";
   const browser = /Edg\//.test(ua) ? "Edge" : /OPR\//.test(ua) ? "Opera" : /Chrome\//.test(ua) ? "Chrome" : /Firefox\//.test(ua) ? "Firefox" : /Safari\//.test(ua) ? "Safari" : "Browser";
@@ -253,7 +285,7 @@ function SecurityTab({ refreshUser }) {
 
   async function changePassword() {
     if (!pwCurrent.trim()) return toast("Enter your current password", "error");
-    if (pwNew.length < 6) return toast("New password must be at least 6 characters", "error");
+    if ([...pwNew].length < 15) return toast("Use at least 15 characters.", "error");
     if (pwNew !== pwConfirm) return toast("New passwords don't match", "error");
     setBusy(true);
     try {
@@ -273,47 +305,49 @@ function SecurityTab({ refreshUser }) {
   const others = sessions.filter((s) => !s.current);
 
   return (
-    <div className="space-y-6">
-      {/* ---- device sessions ---- */}
-      <section>
-        <div className="flex items-center justify-between">
-          <h3 className="text-[11.5px] font-semibold text-ink">Signed-in devices</h3>
-          {others.length > 0 && (
+    <div className="space-y-7">
+      {/* ---- devices ---- */}
+      <Section
+        title="Signed-in devices"
+        hint="Each session is a browser or phone with an active login."
+        action={
+          others.length > 0 && (
             <button
               type="button"
               onClick={revokeOthers}
               disabled={busy}
-              className="rounded-lg px-2.5 py-1 text-[10.5px] font-medium text-red-600 transition hover:bg-red-50 disabled:opacity-50 dark:text-red-400 dark:hover:bg-red-500/10"
+              className="text-[11px] font-medium text-danger transition hover:underline disabled:opacity-50"
             >
               Sign out all others
             </button>
-          )}
-        </div>
-        <div className="mt-2 space-y-1.5">
+          )
+        }
+      >
+        <div className="space-y-1.5">
           {loading ? (
             <div className="grid place-items-center py-6">
-              <span className="h-5 w-5 animate-spin rounded-full border-2 border-line border-t-accent" />
+              <span className="h-5 w-5 animate-spin rounded-full border border-line border-t-accent" />
             </div>
           ) : sessions.length === 0 ? (
-            <p className="rounded-xl border border-line bg-raised/40 px-4 py-3 text-[11.5px] text-muted  dark:bg-raised/30 dark:text-muted">
+            <p className="rounded-lg border border-line bg-app px-4 py-3 text-[11.5px] text-muted">
               No active sessions found.
             </p>
           ) : (
             sessions.map((s) => (
               <div
                 key={s.id}
-                className="flex items-center justify-between gap-3 rounded-xl border border-line bg-raised/40 px-3.5 py-2.5  dark:bg-raised/30"
+                className="flex items-center justify-between gap-3 rounded-lg border border-line bg-panel px-3.5 py-2.5"
               >
                 <div className="min-w-0">
-                  <p className="flex items-center gap-1.5 text-[11.5px] font-medium text-ink">
+                  <p className="flex items-center gap-1.5 text-[12px] font-medium text-ink">
                     <span className="truncate">{deviceLabel(s.userAgent)}</span>
                     {s.current && (
-                      <span className="rounded-full bg-emerald-100 px-1.5 py-px text-[10px] font-semibold text-emerald-700 dark:bg-ok/15 dark:text-emerald-300">
+                      <span className="rounded-full bg-accent-surface px-1.5 py-px font-mono text-[8.5px] uppercase tracking-[0.08em] text-accent-text">
                         This device
                       </span>
                     )}
                   </p>
-                  <p className="mt-0.5 text-[9.5px] text-muted">
+                  <p className="mt-0.5 font-mono text-[9px] uppercase tracking-[0.06em] text-muted">
                     Active {timeAgoShort(s.lastSeenAt)} · joined {new Date(s.createdAt).toLocaleDateString()}
                   </p>
                 </div>
@@ -322,7 +356,7 @@ function SecurityTab({ refreshUser }) {
                     type="button"
                     onClick={() => revoke(s.id)}
                     disabled={busy}
-                    className="shrink-0 rounded-lg px-2.5 py-1.5 text-[10.5px] font-medium text-red-600 transition hover:bg-red-50 disabled:opacity-50 dark:text-red-400 dark:hover:bg-red-500/10"
+                    className="shrink-0 rounded-md px-2 py-1 text-[11px] font-medium text-danger transition hover:bg-danger/10 disabled:opacity-50"
                   >
                     Sign out
                   </button>
@@ -331,62 +365,59 @@ function SecurityTab({ refreshUser }) {
             ))
           )}
         </div>
-      </section>
+      </Section>
 
       {/* ---- password ---- */}
-      <section>
-        <h3 className="text-[11.5px] font-semibold text-ink">Password</h3>
-        <div className="mt-2 space-y-2 rounded-xl border border-line bg-raised/40 px-4 py-3.5  dark:bg-raised/30">
-          <p className="text-[11.5px] leading-relaxed text-muted">
-            Changing it signs out every other device.
-          </p>
+      <Section title="Password" hint="Changing it signs out every other device.">
+        <div className="space-y-2 rounded-lg border border-line bg-panel p-3.5">
           <div className="grid gap-2 sm:grid-cols-3">
             <input
               type="password"
               value={pwCurrent}
               onChange={(e) => setPwCurrent(e.target.value)}
-              placeholder="Current password"
+              placeholder="Current"
+              aria-label="Current password"
               autoComplete="current-password"
-              className="rounded-xl border border-line bg-panel px-3 py-2 text-[11.5px] outline-none transition focus:border-accent/50 focus:ring-4 focus:ring-accent/10   dark:focus:border-accent/50"
+              className="field py-2 text-[12px]"
             />
             <input
               type="password"
               value={pwNew}
               onChange={(e) => setPwNew(e.target.value)}
-              placeholder="New password"
+              placeholder="New"
+              aria-label="New password"
               autoComplete="new-password"
-              className="rounded-xl border border-line bg-panel px-3 py-2 text-[11.5px] outline-none transition focus:border-accent/50 focus:ring-4 focus:ring-accent/10   dark:focus:border-accent/50"
+              className="field py-2 text-[12px]"
             />
             <input
               type="password"
               value={pwConfirm}
               onChange={(e) => setPwConfirm(e.target.value)}
-              placeholder="Repeat new password"
+              placeholder="Repeat new"
+              aria-label="Repeat new password"
               autoComplete="new-password"
-              className="rounded-xl border border-line bg-panel px-3 py-2 text-[11.5px] outline-none transition focus:border-accent/50 focus:ring-4 focus:ring-accent/10   dark:focus:border-accent/50"
+              className="field py-2 text-[12px]"
             />
           </div>
           <button
             type="button"
             onClick={changePassword}
             disabled={busy || !pwCurrent || !pwNew || !pwConfirm}
-            className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-[11.5px] font-semibold text-white transition hover:bg-accent-hover disabled:opacity-50"
+            className="btn-primary min-h-9 px-3.5 text-[11.5px]"
           >
-            {busy && <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/40 border-t-white" />}
+            {busy && <Loader2 size={13} className="animate-spin" />}
             Update password
           </button>
         </div>
-      </section>
+      </Section>
 
       {/* ---- two-factor auth ---- */}
-      <section>
-        <h3 className="text-[11.5px] font-semibold text-ink">Two-factor authentication</h3>
-
+      <Section title="Two-factor authentication">
         {twoFA === "idle" && (
-          <div className="mt-2 rounded-xl border border-line bg-raised/40 px-4 py-3.5  dark:bg-raised/30">
-            <p className="text-[11.5px] leading-relaxed text-muted">
-              Add a one-time code from an authenticator app (Google Authenticator, 1Password, Authy…) as a
-              second step at login.
+          <div className="rounded-lg border border-line bg-panel p-3.5">
+            <p className="text-sm leading-relaxed text-muted">
+              Add a one-time code from an authenticator app (1Password, Authy, Google Authenticator) as a second step
+              at login.
             </p>
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <input
@@ -394,16 +425,17 @@ function SecurityTab({ refreshUser }) {
                 value={setupPw}
                 onChange={(e) => setSetupPw(e.target.value)}
                 placeholder="Current password"
+                aria-label="Current password for 2FA setup"
                 autoComplete="current-password"
-                className="min-w-0 flex-1 rounded-xl border border-line bg-panel px-3 py-2 text-[11.5px] outline-none transition focus:border-accent/50 focus:ring-4 focus:ring-accent/10 sm:max-w-[220px]   dark:focus:border-accent/50"
+                className="field min-w-0 flex-1 py-2 text-[12px] sm:max-w-[220px]"
               />
               <button
                 type="button"
                 onClick={startSetup}
                 disabled={busy || !setupPw}
-                className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-[11.5px] font-semibold text-white transition hover:bg-accent-hover disabled:opacity-50"
+                className="btn-primary min-h-9 px-3.5 text-[11.5px]"
               >
-                {busy && <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/40 border-t-white" />}
+                {busy && <Loader2 size={13} className="animate-spin" />}
                 Set up 2FA
               </button>
             </div>
@@ -411,34 +443,36 @@ function SecurityTab({ refreshUser }) {
         )}
 
         {twoFA === "setup" && (
-          <div className="mt-2 space-y-3 rounded-xl border border-line bg-raised/40 px-4 py-3.5  dark:bg-raised/30">
-            <p className="text-[11.5px] leading-relaxed text-muted">
-              Scan this QR code with your authenticator app, then enter the 6-digit code it shows.
+          <div className="space-y-3 rounded-lg border border-line bg-panel p-3.5">
+            <p className="text-sm leading-relaxed text-muted">
+              Scan this with your authenticator app, then enter the 6-digit code it shows.
             </p>
             {qr && (
-              <div className="grid place-items-center rounded-xl bg-white p-3">
-                <img src={qr} alt="2FA QR code" className="h-[200px] w-[200px]" />
+              // keep a true-white tile: QR scanners need the contrast
+              <div className="grid place-items-center rounded-lg bg-white p-3">
+                <img src={qr} alt="2FA QR code" className="h-[196px] w-[196px]" />
               </div>
             )}
             <div>
-              <p className="text-[9.5px] font-medium text-muted">Can't scan? Enter this key:</p>
-              <code className="mt-1 block break-all rounded-lg bg-panel px-2.5 py-1.5 font-mono text-[10.5px] text-ink dark:bg-accent dark:text-ink">
+              <p className="eyebrow">Can’t scan? Enter this key</p>
+              <code className="mt-1 block break-all rounded-md border border-line bg-app px-2.5 py-1.5 font-mono text-[10.5px] text-ink">
                 {secret}
               </code>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <input
                 value={code}
                 onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
                 inputMode="numeric"
-                placeholder="123456"
-                className="w-32 rounded-xl border border-line bg-panel px-3 py-2 text-center font-mono text-[11.5px] tracking-[0.3em] outline-none transition focus:border-accent/50 focus:ring-4 focus:ring-accent/10   dark:focus:border-accent/50"
+                placeholder="000000"
+                aria-label="Verification code"
+                className="field w-32 py-2 text-center font-mono text-[12px] tracking-[0.3em]"
               />
               <button
                 type="button"
                 onClick={confirmEnable}
                 disabled={busy || code.length !== 6}
-                className="rounded-xl bg-accent px-4 py-2 text-[11.5px] font-semibold text-white transition hover:bg-accent-hover disabled:opacity-50"
+                className="btn-primary min-h-9 px-3.5 text-[11.5px]"
               >
                 {busy ? "Verifying…" : "Verify & enable"}
               </button>
@@ -450,7 +484,7 @@ function SecurityTab({ refreshUser }) {
                   setCode("");
                   setSetupPw("");
                 }}
-                className="ml-auto rounded-xl px-3 py-2 text-[11.5px] font-medium text-muted transition hover:bg-raised dark:hover:bg-hover"
+                className="btn-quiet ml-auto"
               >
                 Cancel
               </button>
@@ -459,14 +493,16 @@ function SecurityTab({ refreshUser }) {
         )}
 
         {twoFA === "codes" && backupCodes && (
-          <div className="mt-2 space-y-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3.5 dark:border-amber-500/30 dark:bg-amber-500/10">
-            <p className="text-[11.5px] leading-relaxed text-amber-800 dark:text-amber-200">
-              Save these backup codes somewhere safe — each works once if you lose your authenticator. They
-              won't be shown again.
+          <div className="space-y-3 rounded-lg border border-warn/30 bg-warn/[0.06] p-3.5">
+            <p className="text-sm leading-relaxed text-warn">
+              Save these somewhere safe — each works once if you lose your authenticator. They won’t be shown again.
             </p>
             <div className="grid grid-cols-2 gap-1.5">
               {backupCodes.map((c) => (
-                <code key={c} className="rounded-lg bg-panel px-2 py-1.5 text-center font-mono text-[10.5px] text-ink dark:bg-accent dark:text-ink">
+                <code
+                  key={c}
+                  className="rounded-md border border-line bg-panel px-2 py-1.5 text-center font-mono text-[10.5px] text-ink"
+                >
                   {c}
                 </code>
               ))}
@@ -477,10 +513,10 @@ function SecurityTab({ refreshUser }) {
                 onClick={() => {
                   navigator.clipboard?.writeText(backupCodes.join("\n")).then(
                     () => toast("Backup codes copied", "success"),
-                    () => toast("Couldn't copy — select and copy manually", "error")
+                    () => toast("Copy failed", "error")
                   );
                 }}
-                className="rounded-xl bg-amber-600 px-3.5 py-2 text-[11.5px] font-semibold text-white transition hover:bg-amber-500"
+                className="btn-ghost min-h-9 px-3 text-[11.5px]"
               >
                 Copy all
               </button>
@@ -490,7 +526,7 @@ function SecurityTab({ refreshUser }) {
                   setBackupCodes(null);
                   setTwoFA("enabled");
                 }}
-                className="rounded-xl bg-accent px-3.5 py-2 text-[11.5px] font-semibold text-white transition hover:bg-accent-hover"
+                className="btn-primary min-h-9 px-3 text-[11.5px]"
               >
                 I saved them
               </button>
@@ -499,30 +535,29 @@ function SecurityTab({ refreshUser }) {
         )}
 
         {twoFA === "enabled" && (
-          <div className="mt-2 space-y-3 rounded-xl border border-line bg-raised/40 px-4 py-3.5  dark:bg-raised/30">
-            <p className="flex items-center gap-2 text-[11.5px] font-medium text-emerald-700 dark:text-emerald-300">
-              <ShieldCheck size={16} /> Two-factor is on
+          <div className="space-y-3 rounded-lg border border-line bg-panel p-3.5">
+            <p className="flex items-center gap-2 text-[11.5px] font-medium text-ok">
+              <ShieldCheck size={15} /> Two-factor is on
             </p>
             {!disableMode ? (
               <button
                 type="button"
                 onClick={() => setDisableMode(true)}
-                className="rounded-xl border border-line px-3.5 py-2 text-[11.5px] font-medium text-muted transition hover:bg-raised dark:border-line dark:text-muted dark:hover:bg-hover"
+                className="btn-ghost min-h-9 px-3 text-[11.5px]"
               >
                 Turn off 2FA
               </button>
             ) : (
               <div className="space-y-2">
-                <p className="text-[10.5px] text-muted">
-                  Confirm with your authenticator code or your password.
-                </p>
+                <p className="text-[11px] text-muted">Confirm with your authenticator code or your password.</p>
                 <div className="flex flex-wrap items-center gap-2">
                   <input
                     value={disableCode}
                     onChange={(e) => setDisableCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
                     inputMode="numeric"
                     placeholder="Code"
-                    className="w-28 rounded-xl border border-line bg-panel px-3 py-2 text-center font-mono text-[11.5px] outline-none transition focus:border-accent/50  "
+                    aria-label="Authenticator code"
+                    className="field w-28 py-2 text-center font-mono text-[12px]"
                   />
                   <span className="text-[10.5px] text-muted">or</span>
                   <input
@@ -530,13 +565,14 @@ function SecurityTab({ refreshUser }) {
                     value={disablePw}
                     onChange={(e) => setDisablePw(e.target.value)}
                     placeholder="Password"
-                    className="w-40 rounded-xl border border-line bg-panel px-3 py-2 text-[11.5px] outline-none transition focus:border-accent/50  "
+                    aria-label="Password"
+                    className="field w-40 py-2 text-[12px]"
                   />
                   <button
                     type="button"
                     onClick={confirmDisable}
                     disabled={busy || (!disableCode && !disablePw)}
-                    className="rounded-xl bg-red-600 px-3.5 py-2 text-[11.5px] font-semibold text-white transition hover:bg-red-500 disabled:opacity-50"
+                    className="btn-danger min-h-9 px-3 text-[11.5px]"
                   >
                     {busy ? "Turning off…" : "Turn off"}
                   </button>
@@ -547,7 +583,7 @@ function SecurityTab({ refreshUser }) {
                       setDisableCode("");
                       setDisablePw("");
                     }}
-                    className="rounded-xl px-3 py-2 text-[11.5px] font-medium text-muted transition hover:bg-raised dark:hover:bg-hover"
+                    className="btn-quiet"
                   >
                     Cancel
                   </button>
@@ -556,7 +592,7 @@ function SecurityTab({ refreshUser }) {
             )}
           </div>
         )}
-      </section>
+      </Section>
     </div>
   );
 }
@@ -573,11 +609,11 @@ function timeAgoShort(iso) {
   return `${Math.floor(h / 24)}d ago`;
 }
 
-// Instagram-style privacy: a private account hides presence (online/last
-// seen/note) from everyone but accepted followers, and only shows
-// up in discovery for people it has a follow edge with. Messages still get
-// through — they land in the recipient's message requests.
-function PrivacyTab({ user, refreshUser }) {
+/* ------------------------------------------------------------------ */
+/* Privacy                                                             */
+/* ------------------------------------------------------------------ */
+
+function PrivacyTab({ user, refreshUser, blockedUsers, onUnblock }) {
   const [busy, setBusy] = useState(false);
   const isPrivate = !!user.isPrivate;
 
@@ -588,7 +624,7 @@ function PrivacyTab({ user, refreshUser }) {
       const next = !isPrivate;
       await api.updateMe({ isPrivate: next });
       await refreshUser();
-      toast(next ? "Account is now private" : "Account is now public", "success");
+      toast(next ? "Activity hidden" : "Activity shared with conversations", "success");
     } catch (e) {
       toast(e.message, "error");
     } finally {
@@ -598,90 +634,67 @@ function PrivacyTab({ user, refreshUser }) {
 
   return (
     <div className="space-y-3">
-      <p className="text-[10.5px] leading-relaxed text-muted">
-        Control who can see your activity. Your messages always get through either way —
-        people you don't follow back receive them as <span className="font-semibold text-ink/85">message requests</span>.
+      <p className="text-sm leading-relaxed text-muted">
+        People can find you with your exact @username or profile link. New direct chats can arrive as message requests.
       </p>
-      <div className="rounded-xl border border-line/70 bg-panel p-3">
+      <div className="rounded-lg border border-line bg-panel p-3.5">
         <div className="flex items-center gap-3">
-          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-raised text-muted  dark:text-muted">
-            <Lock size={16} />
+          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-md bg-accent-surface text-accent-text">
+            <Lock size={15} />
           </span>
           <span className="min-w-0 flex-1">
-            <span className="block text-[11.5px] font-semibold text-ink">Private account</span>
-            <span className="block text-[10.5px] text-muted">
-              {isPrivate
-                ? "Only followers you've accepted see your presence."
-                : "Anyone here can see when you're online."}
-            </span>
+            <span className="block text-sm font-semibold text-ink">Hide activity</span>
+            <span className="mt-0.5 block text-sm text-muted">Keep your online and last active status private.</span>
           </span>
-          <button
-            role="switch"
-            aria-checked={isPrivate}
-            aria-label="Private account"
-            onClick={togglePrivate}
-            disabled={busy}
-            className={`relative h-6 w-11 shrink-0 rounded-full transition disabled:opacity-60 ${
-              isPrivate ? "bg-accent" : "bg-raised "
-            }`}
-          >
-            <span
-              className={`absolute top-0.5 h-5 w-5 rounded-full bg-panel shadow transition-all ${
-                isPrivate ? "left-[22px]" : "left-0.5"
-              }`}
-            />
-          </button>
+          <Toggle on={isPrivate} onChange={togglePrivate} disabled={busy} label="Hide activity" />
         </div>
-        <p className="mt-2 rounded-xl bg-raised/40 px-2.5 py-2 text-[9.5px] leading-relaxed text-muted dark:bg-panel/50 dark:text-muted">
-          {isPrivate
-            ? "Private: your online state, last seen and note stay hidden from everyone but accepted followers — you appear offline and out of search to strangers."
-            : "Public: your note and last seen are visible to everyone, and you're findable by @handle in search."}
-        </p>
+
       </div>
+      {blockedUsers.length ? (
+        <Section
+          title="Blocked"
+          action={
+            <span className="inline-flex items-center gap-1 font-mono text-[9.5px] text-muted">
+              <Ban size={11} /> {blockedUsers.length}
+            </span>
+          }
+        >
+          <ul className="space-y-1">
+            {blockedUsers.map((u) => (
+              <li key={u.id} className="flex items-center gap-2.5 rounded-lg border border-line bg-panel px-3 py-2">
+                <Avatar user={u} size={26} online={u.status === "ONLINE" ? true : u.status === "OFFLINE" ? false : undefined} />
+                <span className="min-w-0 flex-1 truncate text-[12px] text-ink">{u.username ?? "Unknown"}</span>
+                <button
+                  onClick={() => onUnblock?.(u.id)}
+                  className="shrink-0 rounded-md border border-line px-2 py-1 text-[10.5px] font-medium text-accent-text transition hover:bg-hover"
+                >
+                  Unblock
+                </button>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      ) : <Section title="Blocked accounts"><p className="rounded-lg border border-line bg-app p-3 text-sm text-muted">You haven’t blocked anyone.</p></Section>}
     </div>
   );
 }
 
-// ---- Profile: photo, identity, sound/appearance prefs, blocked users ------
-// Everything that used to live in the sidebar's ad-hoc "my profile" popup,
-// now wired into the one Settings surface.
-function ProfileTab({ user, refreshUser, connected, blockedUsers = [], onUnblock }) {
+/* ------------------------------------------------------------------ */
+/* Profile                                                             */
+/* ------------------------------------------------------------------ */
+
+function ProfileTab({ user, refreshUser }) {
   const { logout } = useAuth();
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [avatarError, setAvatarError] = useState("");
-  const [muted, setMutedUI] = useState(() => isMuted());
-  const [dark, setDarkUI] = useState(() => isDark());
   const avatarFileRef = useRef(null);
-
-  // the command palette can flip the theme too — stay in sync
-  useEffect(() => {
-    function onTheme() {
-      setDarkUI(isDark());
-    }
-    window.addEventListener("hearth:theme", onTheme);
-    return () => window.removeEventListener("hearth:theme", onTheme);
-  }, []);
-
-  function flipMute() {
-    const next = !muted;
-    setMuted(next);
-    setMutedUI(next);
-    toast(next ? "Sounds off" : "Sounds on", "success");
-  }
-
-  function flipTheme() {
-    const next = !dark;
-    setTheme(next);
-    setDarkUI(next);
-    window.dispatchEvent(new CustomEvent("hearth:theme"));
-  }
 
   async function onPickAvatar(e) {
     const f = e.target.files?.[0];
     if (avatarFileRef.current) avatarFileRef.current.value = "";
     if (!f) return;
     if (!["image/jpeg", "image/png", "image/gif", "image/webp"].includes(f.type)) {
-      setAvatarError("Please choose a JPG, PNG, GIF or WebP image.");
+      setAvatarError("Use a JPG, PNG, GIF, or WebP image.");
       return;
     }
     if (f.size > 10 * 1024 * 1024) {
@@ -717,7 +730,7 @@ function ProfileTab({ user, refreshUser, connected, blockedUsers = [], onUnblock
   }
 
   async function copyLink() {
-    const url = `${window.location.origin}/u/${user.username}`;
+    const url = profileLink(user.username);
     try {
       await navigator.clipboard.writeText(url);
       toast("Profile link copied", "success");
@@ -726,187 +739,144 @@ function ProfileTab({ user, refreshUser, connected, blockedUsers = [], onUnblock
     }
   }
 
-  const rowBtn =
-    "flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-[12px] font-semibold text-ink transition hover:bg-hover hover:text-ink";
-
   return (
-    <div className="space-y-4">
-      {/* identity header */}
-      <div className="flex items-center gap-4 rounded-2xl border border-line/80 bg-raised/50 p-4 shadow-sm">
-        <Avatar user={user} size={64} ringClass="ring-2 ring-blue-500/30" />
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center gap-4 rounded-xl border border-line bg-shell p-4 sm:p-5">
+        <Avatar user={user} size={60} ringClass="ring-1 ring-line" />
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[16px] font-bold tracking-tight text-ink">
-            {user?.username}
+          <p className="truncate font-display text-[24px] leading-none tracking-[-0.015em] text-ink">
+            @{user?.username}
           </p>
-          <p className="truncate text-[11.5px] text-muted">{user?.email}</p>
-          <span
-            className={`mt-1.5 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-              connected
-                ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/25"
-                : "bg-amber-500/15 text-amber-300 border border-amber-500/25"
-            }`}
-          >
-            <span className={`h-1.5 w-1.5 rounded-full ${connected ? "bg-emerald-400" : "bg-amber-400"}`} />
-            {connected ? "Connected Live" : "Reconnecting…"}
-          </span>
+          <p className="mt-1 truncate text-[11.5px] text-muted">{user?.email}</p>
+          {user?.emailVerifiedAt ? <p className="text-xs text-ok">Email verified</p>
+            : user?.accountEmailAvailable && <Link to="/verify-email" state={{ email: user.email }} className="auth-link text-xs">
+              Verify email
+            </Link>}
         </div>
-      </div>
-
-      {/* photo */}
-      <div className="flex flex-wrap gap-2">
-        <input
-          ref={avatarFileRef}
-          type="file"
-          accept="image/jpeg,image/png,image/gif,image/webp"
-          className="hidden"
-          onChange={onPickAvatar}
-        />
-        <button
-          onClick={() => avatarFileRef.current?.click()}
-          disabled={avatarBusy}
-          className="btn-primary px-4 py-2 text-[12px] font-bold"
-        >
-          <Camera size={15} /> {avatarBusy ? "Uploading…" : user?.avatarUrl ? "Change avatar" : "Upload avatar"}
-        </button>
-        {user?.avatarUrl && (
-          <button
-            onClick={onRemoveAvatar}
-            disabled={avatarBusy}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/30 bg-red-950/20 px-4 py-2 text-[12px] font-bold text-red-400 transition hover:bg-red-900/30 disabled:opacity-50"
-          >
-            <Trash2 size={15} /> Remove avatar
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={avatarFileRef}
+            type="file"
+            accept="image/jpeg,image/png,image/gif,image/webp"
+            className="hidden"
+            onChange={onPickAvatar}
+          />
+          <button onClick={() => avatarFileRef.current?.click()} disabled={avatarBusy} className="btn-primary">
+            <Camera size={15} /> {avatarBusy ? "Uploading…" : user?.avatarUrl ? "Change photo" : "Upload photo"}
           </button>
-        )}
-      </div>
-      {avatarError && <p className="text-[11px] text-red-400 font-medium">{avatarError}</p>}
-
-      {/* quick prefs: sound + appearance */}
-      <div className="space-y-1 rounded-2xl border border-line/80 bg-shell/80 p-1.5 shadow-sm">
-        <button onClick={flipMute} className={rowBtn}>
-          {muted ? <VolumeX size={17} className="text-muted" /> : <Volume2 size={17} className="text-blue-400" />}
-          <span className="flex-1 text-left">Message Sound Effects</span>
-          <span className="text-[10px] font-bold text-muted">{muted ? "Off" : "On"}</span>
-        </button>
-        <button onClick={flipTheme} title="Switch appearance" className={rowBtn}>
-          {dark ? <Moon size={17} className="text-blue-400" /> : <Sun size={17} className="text-amber-400" />}
-          <span className="flex-1 text-left">App Theme</span>
-          <span className="text-[10px] font-bold text-muted">{dark ? "Deep Obsidian" : "Light"}</span>
-        </button>
+          {user?.avatarUrl && (
+            <button onClick={onRemoveAvatar} disabled={avatarBusy} className="btn-ghost text-danger hover:bg-danger/[0.07]">
+              <Trash2 size={14} /> Remove
+            </button>
+          )}
+        </div>
+        {avatarError && <p className="w-full text-sm font-medium text-danger" role="alert">{avatarError}</p>}
       </div>
 
       {/* profile link */}
-      <div className="rounded-2xl border border-line/80 bg-shell/80 p-3.5 shadow-sm">
-        <div className="flex items-center gap-3">
-          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue-600/15 text-blue-400 border border-blue-500/20">
-            <Link2 size={18} />
+      <Section title="Public profile">
+        <div className="flex items-center gap-3 rounded-lg border border-line bg-panel p-3">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-app text-accent-text">
+            <Link2 size={16} />
           </span>
           <div className="min-w-0 flex-1">
-            <span className="block text-[12px] font-bold text-ink">Public Profile Handle</span>
-            <span className="block truncate text-[11px] text-muted">/u/{user.username}</span>
+            <span className="block truncate font-mono text-[10.5px] text-muted">/u/{user.username}</span>
           </div>
-          <button
-            onClick={copyLink}
-            className="btn-ghost px-3.5 py-1.5 text-[11px] font-bold text-ink"
-          >
-            Copy Link
+          <button onClick={copyLink} className="btn-ghost min-h-8 shrink-0 px-3 text-[11px]">
+            Copy link
           </button>
         </div>
-      </div>
-
-      {/* blocked users */}
-      {blockedUsers.length > 0 && (
-        <div className="rounded-2xl border border-line/80 bg-shell/80 p-4 shadow-sm">
-          <p className="flex items-center gap-2 text-[12px] font-bold text-ink">
-            <Ban size={16} className="text-red-400" />
-            <span className="flex-1">Blocked Users</span>
-            <span className="rounded-full bg-red-500/20 px-2 py-0.5 text-[10px] font-bold text-red-300">
-              {blockedUsers.length}
-            </span>
-          </p>
-          <ul className="mt-3 space-y-1.5">
-            {blockedUsers.map((u) => (
-              <li
-                key={u.id}
-                className="flex items-center gap-2.5 rounded-xl bg-raised/50 px-3 py-2"
-              >
-                <Avatar user={u} size={28} online={u.status === "ONLINE" ? true : u.status === "OFFLINE" ? false : undefined} />
-                <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-white">
-                  {u.username ?? "Unknown"}
-                </span>
-                <button
-                  onClick={() => onUnblock?.(u.id)}
-                  className="shrink-0 rounded-lg bg-panel px-2.5 py-1 text-[10.5px] font-bold text-blue-400 border border-line transition hover:border-blue-500/40 hover:bg-hover"
-                >
-                  Unblock
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      </Section>
 
       {/* log out */}
       <button
         onClick={logout}
-        className="flex w-full items-center justify-center gap-2 rounded-2xl border border-red-500/25 bg-red-950/20 py-2.5 text-[12px] font-bold text-red-400 transition hover:bg-red-900/30 active:scale-[0.98]"
+        className="flex w-full items-center justify-center gap-2 rounded-lg border border-line py-2.5 text-[11.5px] font-medium text-muted transition hover:border-danger/25 hover:bg-danger/[0.05] hover:text-danger"
       >
-        <LogOut size={16} /> Sign out of Hearth
+        <LogOut size={15} /> Sign out
       </button>
     </div>
   );
 }
 
+function SoundSetting() {
+  const [muted, setMutedUI] = useState(isMuted);
+  return (
+    <div className="flex items-center gap-3 rounded-lg border border-line bg-app p-4">
+      {muted ? <VolumeX size={17} className="text-muted" /> : <Volume2 size={17} className="text-accent-text" />}
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-semibold text-ink">Message sounds</p>
+        <p className="text-sm text-muted">Play a chime for new messages on this device.</p>
+      </div>
+      <Toggle on={!muted} onChange={(enabled) => { setMuted(!enabled); setMutedUI(!enabled); }} label="Message sounds" />
+    </div>
+  );
+}
+
+function AppearanceTab() {
+  const [theme, setThemeUI] = useState(getTheme);
+  useEffect(() => {
+    const sync = () => setThemeUI(getTheme());
+    window.addEventListener("hearth:theme", sync);
+    return () => window.removeEventListener("hearth:theme", sync);
+  }, []);
+  const choices = [["system", "System", Monitor], ["light", "Light", Sun], ["dark", "Dark", Moon]];
+  return (
+    <div role="group" aria-label="Color theme" className="grid grid-cols-3 gap-2 sm:gap-3">
+      {choices.map(([value, label, Icon]) => (
+        <button type="button" key={value} className="settings-theme" data-theme={value} aria-pressed={theme === value}
+          onClick={() => { setTheme(value); setThemeUI(value); }}>
+          <span className="settings-theme-sample" aria-hidden="true"><i /><i /></span>
+          <span className="flex items-center gap-1.5 px-2 py-2 text-xs font-semibold sm:px-3"><Icon size={14} /> {label}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Shell                                                               */
+/* ------------------------------------------------------------------ */
+
 const TABS = [
-  { key: "profile", label: "Profile", icon: User },
-  { key: "notifications", label: "Notifications", icon: Bell },
-  { key: "privacy", label: "Privacy", icon: Lock },
-  { key: "security", label: "Security", icon: ShieldCheck },
+  { key: "profile", label: "Profile", icon: User, description: "Manage your profile photo and the link people use to find you." },
+  { key: "appearance", label: "Appearance", icon: Sun, description: "Set the color theme for this browser." },
+  { key: "notifications", label: "Notifications", icon: Bell, description: "Control message sounds and browser alerts on this device." },
+  { key: "privacy", label: "Privacy", icon: Lock, description: "Manage who can see your activity and who you’ve blocked." },
+  { key: "security", label: "Security", icon: ShieldCheck, description: "Manage your password, two-factor authentication, and signed-in devices." },
 ];
 
 export default function SettingsModal({
   onClose,
   initialTab = "profile",
-  connected,
   blockedUsers = [],
   onUnblock,
-  page = false,
 }) {
   const { user, refreshUser } = useAuth();
-  const [tab, setTab] = useState(() => (TABS.some((t) => t.key === initialTab) ? initialTab : "profile"));
+  const [params, setParams] = useSearchParams();
+  const requested = params.get("section") ?? initialTab;
+  const activeTab = TABS.find((item) => item.key === requested) ?? TABS[0];
+  const tab = activeTab.key;
 
   useEffect(() => {
     function onKey(e) {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector('[aria-modal="true"]')) onClose();
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const tabs = useMemo(() => TABS, []);
-
   const tabBar = (
-    <div className="flex flex-wrap gap-1 border-b border-line/70 px-4 py-2.5 bg-shell/50" role="tablist">
-      {tabs.map((t) => {
-        const Icon = t.icon;
-        const on = tab === t.key;
-        return (
-          <button
-            key={t.key}
-            role="tab"
-            aria-selected={on}
-            onClick={() => setTab(t.key)}
-            className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-[12px] font-bold transition-all duration-150 ${
-              on
-                ? "bg-gradient-to-r from-blue-600 to-blue-700 text-white shadow-md shadow-blue-600/30"
-                : "text-muted hover:bg-hover hover:text-white"
-            }`}
-          >
-            <Icon size={15} />
-            {t.label}
-          </button>
-        );
-      })}
-    </div>
+    <nav className="flex flex-wrap content-start gap-1.5 border-b border-line bg-shell px-3 py-3 md:flex-col md:border-b-0 md:border-r md:p-3" aria-label="Settings sections">
+      {TABS.map(({ key, label, icon: Icon }) => (
+        <button type="button" key={key} aria-current={tab === key ? "true" : undefined} onClick={() => setParams({ section: key })}
+          className={"flex min-h-10 shrink-0 items-center gap-2 rounded-md px-2.5 text-left text-sm font-medium md:w-full md:px-3 " +
+            (tab === key ? "bg-accent-surface text-accent-text" : "text-muted hover:bg-hover hover:text-ink")}>
+          <Icon size={16} aria-hidden="true" />
+          {label}
+        </button>
+      ))}
+    </nav>
   );
 
   const body = (
@@ -915,63 +885,32 @@ export default function SettingsModal({
         <ProfileTab
           user={user}
           refreshUser={refreshUser}
-          connected={connected}
-          blockedUsers={blockedUsers}
-          onUnblock={onUnblock}
         />
       )}
-      {tab === "notifications" && <NotificationsTab />}
-      {tab === "privacy" && <PrivacyTab user={user} refreshUser={refreshUser} />}
+      {tab === "appearance" && <AppearanceTab />}
+      {tab === "notifications" && <div className="space-y-4"><SoundSetting /><NotificationsTab /></div>}
+      {tab === "privacy" && <PrivacyTab user={user} refreshUser={refreshUser} blockedUsers={blockedUsers} onUnblock={onUnblock} />}
       {tab === "security" && <SecurityTab refreshUser={refreshUser} />}
     </>
   );
 
-  if (page) {
-    return (
-      <div className="slim-scroll h-full overflow-y-auto bg-app">
-        <div className="mx-auto w-full max-w-3xl px-4 py-8 sm:px-8">
-          <div className="mb-5 flex items-center gap-3">
-            <button
-              onClick={onClose}
-              aria-label="Back to chats"
-              className="icon-btn border border-line/80 bg-panel text-white hover:border-blue-500/40"
-            >
-              <ArrowLeft size={18} />
-            </button>
-            <div>
-              <h1 className="text-[17px] font-bold tracking-tight text-white">App Preferences</h1>
-              <p className="text-[11px] text-muted">Manage profile, notifications, privacy and session security.</p>
-            </div>
-          </div>
-
-          <div className="frosted-card overflow-hidden rounded-[26px] border border-blue-500/25 shadow-2xl">
-            {tabBar}
-            <div className="px-6 py-6 sm:px-8">{body}</div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div className="fixed inset-0 z-[90] grid animate-fade-in place-items-center p-4 bg-black/75 backdrop-blur-md" role="dialog" aria-modal="true" aria-label="Settings">
-      <div className="absolute inset-0" onClick={onClose} />
-      <div className="frosted-card relative flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-[26px] border border-blue-500/25 shadow-2xl animate-pop-in">
-        <div className="flex items-center justify-between border-b border-line/70 px-6 py-4">
-          <h2 className="text-[15px] font-bold text-white">Settings & Preferences</h2>
-          <button
-            onClick={onClose}
-            aria-label="Close settings"
-            className="icon-btn-sm"
-          >
-            <X size={18} />
-          </button>
+    <main className="slim-scroll h-full overflow-y-auto bg-app" aria-labelledby="settings-title">
+      <div className="mx-auto w-full max-w-5xl px-3 py-5 sm:px-8 sm:py-9">
+        <button type="button" onClick={onClose} aria-label="Back to chats" className="btn-quiet -ml-2 mb-3">
+          <ArrowLeft size={16} aria-hidden="true" /> Back to inbox
+        </button>
+        <h1 id="settings-title" className="mb-5 font-display text-[30px] font-semibold tracking-[-0.035em] text-ink">Settings</h1>
+
+        <div className="overflow-hidden rounded-xl border border-line bg-panel md:grid md:grid-cols-[190px_minmax(0,1fr)]">
+          {tabBar}
+          <section aria-labelledby="settings-section-title" className="min-w-0 px-4 py-5 sm:px-7 sm:py-7">
+            <h2 id="settings-section-title" className="font-display text-2xl font-semibold tracking-tight text-ink">{activeTab.label}</h2>
+            <p className="mb-5 mt-1 border-b border-line pb-4 text-sm text-muted">{activeTab.description}</p>
+            {body}
+          </section>
         </div>
-
-        {tabBar}
-
-        <div className="slim-scroll overflow-y-auto px-6 py-5">{body}</div>
       </div>
-    </div>
+    </main>
   );
 }

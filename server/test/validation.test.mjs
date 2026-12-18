@@ -18,26 +18,27 @@ import {
   socketReaction,
   pushSubscribeBody,
   pushUnsubscribeBody,
-  unsupportedClearAt,
-  NOTE_TEXT_MAX,
 } from "../src/validation.js";
 
 test("signup: trims username, lower-cases email, rejects invalid input", () => {
   const parsed = signupBody.parse({
     username: "  Ada_Lovelace ",
     email: "  ADA@Example.COM ",
-    password: "secret123",
+    password: "existing-test-passphrase",
     isAdmin: true, // unknown keys must never survive to Prisma
   });
   assert.deepEqual(parsed, {
     username: "Ada_Lovelace",
     email: "ada@example.com",
-    password: "secret123",
+    password: "existing-test-passphrase",
   });
 
-  assert.throws(() => signupBody.parse({ username: "space name", email: "a@b.co", password: "secret123" }));
-  assert.throws(() => signupBody.parse({ username: "ada", email: "not-an-email", password: "secret123" }));
+  assert.throws(() => signupBody.parse({ username: "space name", email: "a@b.co", password: "existing-test-passphrase" }));
+  assert.throws(() => signupBody.parse({ username: "ada", email: "not-an-email", password: "existing-test-passphrase" }));
   assert.throws(() => signupBody.parse({ username: "ada", email: "a@b.co", password: "12345" }));
+  assert.throws(() => signupBody.parse({ username: "ada", email: "a@b.co", password: "12345678901234" }));
+  assert.throws(() => signupBody.parse({ username: "ada", email: "a@b.co", password: "🔒".repeat(19) }));
+  assert.equal(signupBody.parse({ username: "ada", email: "a@b.co", password: "a".repeat(72) }).password.length, 72);
 });
 
 test("login: requires a password for password login and a code for a 2FA step", () => {
@@ -53,22 +54,12 @@ test("login: requires a password for password login and a code for a 2FA step", 
   assert.throws(() => loginBody.parse({ tempToken: "tok" }));
 });
 
-test("profile: boolean strings are parsed, status fields are clipped, dates normalized", () => {
+test("profile: boolean strings are parsed and retired status fields are ignored", () => {
   assert.deepEqual(updateProfileBody.parse({ isPrivate: "false" }), { isPrivate: false });
   assert.deepEqual(updateProfileBody.parse({ isPrivate: "true" }), { isPrivate: true });
   assert.throws(() => updateProfileBody.parse({ isPrivate: "yes" }), /Expected true or false/);
 
-  const status = updateProfileBody.parse({
-    statusEmoji: "  ☕  ",
-    statusText: `  ${"x".repeat(80)}  `,
-    statusClearAt: "2030-01-01T00:00:00.000Z",
-  });
-  assert.equal(status.statusEmoji, "☕");
-  assert.equal(status.statusText.length, NOTE_TEXT_MAX);
-  assert.equal(status.statusClearAt, "2030-01-01T00:00:00.000Z");
-
-  const badDate = updateProfileBody.parse({ statusClearAt: "not-a-date" });
-  assert.equal(badDate.statusClearAt, unsupportedClearAt);
+  assert.deepEqual(updateProfileBody.parse({ statusText: "Old note", statusClearAt: "2030-01-01" }), {});
 });
 
 test("message list: limit is clamped and bad cursors are rejected", () => {
@@ -117,13 +108,16 @@ test("reaction/socket payloads: emoji trimmed and clipped, channel required", ()
   assert.equal(reactionBody.parse({ emoji: "  👍  " }).emoji, "👍");
   assert.throws(() => reactionBody.parse({ emoji: "   " }), /Emoji required/);
 
-  assert.deepEqual(socketSendMessage.parse({ channelId: " c ", content: "  hi  " }), {
+  assert.deepEqual(socketSendMessage.parse({ channelId: " c ", content: "  hi  ", clientId: " send-1 " }), {
     channelId: "c",
     content: "hi",
+    clientId: "send-1",
   });
-  assert.equal(socketSendMessage.parse({ channelId: "c" }).content, "");
+  assert.equal(socketSendMessage.parse({ channelId: "c", clientId: "send-2" }).content, "");
+  assert.throws(() => socketSendMessage.parse({ channelId: "c", content: "hi" }), /send ID is required/);
+  assert.throws(() => socketSendMessage.parse({ channelId: "c", clientId: "  " }), /send ID is required/);
   assert.throws(
-    () => socketSendMessage.parse({ channelId: "c", content: "x".repeat(2001) }),
+    () => socketSendMessage.parse({ channelId: "c", clientId: "send-3", content: "x".repeat(2001) }),
     /too long/i
   );
   assert.throws(() => socketSendMessage.parse({ content: "hi" }), /Invalid id/);

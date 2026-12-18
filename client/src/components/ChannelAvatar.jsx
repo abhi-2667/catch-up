@@ -1,31 +1,38 @@
-import { Hash, Users } from "lucide-react";
+import { UsersRound } from "lucide-react";
 import { api } from "../api.js";
 
-// Group room face: uploaded picture when set, modern royal blue # tile otherwise.
-export default function ChannelAvatar({ channel, size = 44, tileClass = "" }) {
+const groupHues = ["teal", "lilac", "clay", "blue", "sage", "rose"];
+
+export function groupHue(channel) {
+  const key = channel?.id ?? channel?.name ?? "";
+  let hash = 0;
+  for (const letter of key) hash = (hash * 31 + letter.codePointAt(0)) >>> 0;
+  return groupHues[hash % groupHues.length];
+}
+
+export default function ChannelAvatar({ channel, size = 44 }) {
   const dim = { width: size, height: size, minWidth: size, minHeight: size };
   const radius = size >= 40 ? "rounded-2xl" : "rounded-xl";
   if (channel?.imageUrl) {
     return (
       <img
         src={api.assetUrl(channel.imageUrl)}
-        alt={channel.name ?? "Room"}
+        alt={channel.name ?? "Group"}
         loading="lazy"
         draggable={false}
         style={dim}
-        className={`shrink-0 object-cover ring-1 ring-black/30 dark:ring-blue-500/20 shadow-sm ${radius}`}
+        className={`shrink-0 object-cover ring-1 ring-line shadow-sm ${radius}`}
       />
     );
   }
   return (
     <span
       style={dim}
-      className={`grid shrink-0 place-items-center transition-all ${radius} ${
-        tileClass || "bg-gradient-to-br from-blue-600/20 to-blue-900/40 text-blue-400 border border-blue-500/25 shadow-sm"
-      }`}
+      className={"group-avatar grid shrink-0 place-items-center " + radius}
+      data-group-hue={groupHue(channel)}
       aria-hidden
     >
-      <Hash size={size >= 40 ? 20 : 16} strokeWidth={2.2} />
+      <UsersRound size={size >= 40 ? 20 : 16} strokeWidth={1.9} />
     </span>
   );
 }

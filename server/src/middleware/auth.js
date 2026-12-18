@@ -1,5 +1,6 @@
 import jwt from "jsonwebtoken";
 import { prisma } from "../prisma.js";
+import { requireVerifiedEmail } from "../accountEmail.js";
 
 // No hardcoded fallback — a default secret shipped in source lets anyone
 // forge valid tokens. Refuse to boot without one (see .env.example).
@@ -70,12 +71,14 @@ export function signToken(user, sessionId) {
 const SEEN_STALE_MS = 5 * 60 * 1000;
 export async function verifyTokenWithSession(token) {
   const payload = jwt.verify(token, JWT_SECRET);
+  if (!payload.sid && requireVerifiedEmail) throw new Error("Session required");
   if (payload.sid) {
     const session = await prisma.session.findUnique({
       where: { id: payload.sid },
-      select: { revokedAt: true, lastSeenAt: true },
+      select: { userId: true, revokedAt: true, lastSeenAt: true, user: { select: { emailVerifiedAt: true } } },
     });
-    if (!session || session.revokedAt) {
+    if (!session || session.userId !== payload.id || session.revokedAt ||
+        (requireVerifiedEmail && !session.user.emailVerifiedAt)) {
       const err = new Error("Session revoked");
       err.code = "SESSION_REVOKED";
       throw err;

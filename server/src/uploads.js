@@ -12,6 +12,8 @@ export const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(__dirname, "..", "
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
 export const MAX_BYTES = 10 * 1024 * 1024; // 10 MB
+export const DATABASE_UPLOADS = process.env.UPLOAD_STORAGE === "database";
+const DATABASE_UPLOAD_LIMIT = 100 * 1024 * 1024; // bounded portfolio storage
 
 export const ALLOWED_MIMES = new Set([
   "image/jpeg",
@@ -120,6 +122,60 @@ export function toAttachmentRow(att) {
   };
 }
 
+function storedFilename(url) {
+  if (typeof url !== "string" || !url.startsWith("/uploads/")) return null;
+  const filename = url.slice("/uploads/".length);
+  return /^[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$/.test(filename) ? filename : null;
+}
+
+export async function resolveStoredUpload(url, db = prisma) {
+  if (!DATABASE_UPLOADS) return resolveUploadUrl(url);
+  const filename = storedFilename(url);
+  if (!filename) return null;
+  const upload = await db.upload.findFirst({ where: { filename, data: { not: null } }, select: { filename: true } });
+  return upload?.filename ?? null;
+}
+
+export async function storedAttachment(att, db = prisma) {
+  if (!DATABASE_UPLOADS) return toAttachmentRow(att);
+  const filename = storedFilename(att?.url);
+  if (!filename) return null;
+  const upload = await db.upload.findFirst({
+    where: { filename, data: { not: null } },
+    select: { filename: true, mimeType: true, size: true },
+  });
+  if (!upload) return null;
+  return {
+    url: "/uploads/" + upload.filename,
+    name: typeof att.name === "string" && att.name.trim() ? att.name.trim().slice(0, 120) : upload.filename,
+    mimeType: upload.mimeType,
+    size: upload.size,
+  };
+}
+
+export async function persistUpload(record, diskPath, db = prisma) {
+  if (!DATABASE_UPLOADS) return db.upload.create({ data: record });
+  const bytes = await fs.promises.readFile(diskPath);
+  return db.$transaction(async (tx) => {
+    // Accounts share a bounded free-tier allowance. Concurrent uploads
+    // cannot both pass the size check and exceed it.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(78192346)`;
+    const usage = await tx.upload.aggregate({ where: { data: { not: null } }, _sum: { size: true } });
+    if ((usage._sum.size ?? 0) + bytes.length > DATABASE_UPLOAD_LIMIT) {
+      throw Object.assign(new Error("Upload storage is full. Please remove unused files or try a smaller upload."), { code: "UPLOAD_QUOTA" });
+    }
+    return tx.upload.create({ data: { ...record, data: bytes } });
+  });
+}
+
+export function databaseUpload(filename, db = prisma) {
+  if (!storedFilename("/uploads/" + filename)) return null;
+  return db.upload.findFirst({
+    where: { filename, data: { not: null } },
+    select: { data: true, mimeType: true },
+  });
+}
+
 // /uploads is private. A requester may see a file when they uploaded it
 // (preview before send), when it is an avatar (directory-wide), or when it
 // belongs to a conversation they are an active member of. Membership is
@@ -129,19 +185,16 @@ export async function canAccessUpload(userId, filename, db = prisma) {
   const url = `/uploads/${filename}`;
   const [upload, attachment, avatar, channel] = await Promise.all([
     db.upload.findUnique({ where: { filename }, select: { uploaderId: true } }),
-    db.attachment.findFirst({ where: { url }, select: { message: { select: { channelId: true } } } }),
+    db.attachment.findFirst({
+      where: { url, message: { isDeleted: false, channel: { members: { some: { userId, hiddenAt: null } } } } },
+      select: { id: true },
+    }),
     db.user.findFirst({ where: { avatarUrl: url }, select: { id: true } }),
-    db.channel.findFirst({ where: { imageUrl: url }, select: { id: true } }),
+    db.channel.findFirst({ where: { imageUrl: url, members: { some: { userId, hiddenAt: null } } }, select: { id: true } }),
   ]);
   if (upload?.uploaderId === userId) return true;
   if (avatar) return true;
-  const channelId = attachment?.message?.channelId ?? channel?.id;
-  if (!channelId) return false;
-  const member = await db.channelMember.findUnique({
-    where: { userId_channelId: { userId, channelId } },
-    select: { hiddenAt: true },
-  });
-  return !!member && !member.hiddenAt;
+  return !!(attachment || channel);
 }
 
 // Setting an avatar/room image points a PUBLIC-ish row at a file. Without an
@@ -159,7 +212,7 @@ export function isImage(mimeType) {
 
 // Delete the stored file behind an attachment URL (best-effort — used when
 // a message is soft-deleted, so the bytes don't outlive the message).
-export function removeUploadFile(url) {
+export async function removeUploadFile(url) {
   // NOTE: "/uploads/".length is 9 — the old `slice(10)` dropped the first
   // character of the filename, so deleted messages/channels never removed
   // their bytes (they lingered until the next boot sweep).
@@ -168,12 +221,18 @@ export function removeUploadFile(url) {
       ? path.basename(url.slice("/uploads/".length))
       : null;
   if (!filename) return;
+  const [attachment, avatar, channel] = await Promise.all([
+    prisma.attachment.findFirst({ where: { url, message: { isDeleted: false } }, select: { id: true } }),
+    prisma.user.findFirst({ where: { avatarUrl: url }, select: { id: true } }),
+    prisma.channel.findFirst({ where: { imageUrl: url }, select: { id: true } }),
+  ]);
+  if (attachment || avatar || channel) return;
   try {
     fs.unlinkSync(path.join(UPLOAD_DIR, filename));
   } catch {}
   // best-effort metadata cleanup (the file is already gone; a stale row just
   // means the sweep has one more candidate to ignore)
-  prisma.upload.deleteMany({ where: { filename } }).catch(() => {});
+  await prisma.upload.deleteMany({ where: { filename } });
 }
 
 // Boot sweep: delete files no DB row references anymore (crashed deletes,
@@ -198,10 +257,13 @@ export async function sweepOrphanUploads(prisma, { minAgeMs = 60 * 60 * 1000 } =
   }
 
   const [attRows, avatarRows, channelRows, uploadRows] = await Promise.all([
-    prisma.attachment.findMany({ select: { url: true } }),
+    prisma.attachment.findMany({ where: { message: { isDeleted: false } }, select: { url: true } }),
     prisma.user.findMany({ where: { avatarUrl: { not: null } }, select: { id: true, avatarUrl: true } }),
     prisma.channel.findMany({ where: { imageUrl: { not: null } }, select: { id: true, imageUrl: true } }),
-    prisma.upload.findMany({ select: { id: true, filename: true, createdAt: true } }),
+    prisma.upload.findMany({
+      where: DATABASE_UPLOADS ? { data: { not: null } } : undefined,
+      select: { id: true, filename: true, createdAt: true },
+    }),
   ]);
   const persisted = new Set(
     [...attRows.map((r) => r.url), ...avatarRows.map((r) => r.avatarUrl), ...channelRows.map((r) => r.imageUrl)]
@@ -236,11 +298,14 @@ export async function sweepOrphanUploads(prisma, { minAgeMs = 60 * 60 * 1000 } =
     })),
   ];
   let repaired = 0;
+  const databaseFiles = new Set(uploadRows.map((row) => row.filename));
   for (const o of orphans) {
     const filename = path.basename(o.url);
     if (!filename) continue;
     try {
-      await fsp.stat(path.join(UPLOAD_DIR, filename));
+      if (DATABASE_UPLOADS) {
+        if (!databaseFiles.has(filename)) throw new Error("Missing stored bytes");
+      } else await fsp.stat(path.join(UPLOAD_DIR, filename));
     } catch {
       await o.clear().catch(() => {});
       repaired++;

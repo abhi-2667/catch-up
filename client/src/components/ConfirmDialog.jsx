@@ -57,7 +57,7 @@ export default function ConfirmDialog() {
 
   return (
     <div
-      className="fixed inset-0 z-[110] grid animate-fade-in place-items-center bg-black/75 p-4 backdrop-blur-md"
+      className="fixed inset-0 z-[110] grid animate-fade-in place-items-center bg-black/50 p-4 backdrop-blur-[2px]"
       onClick={() => answer(false)}
     >
       <div
@@ -66,21 +66,19 @@ export default function ConfirmDialog() {
         aria-modal="true"
         aria-labelledby="confirm-title"
         aria-describedby="confirm-message"
-        className="frosted-card w-full max-w-[380px] rounded-[24px] border border-blue-500/25 p-6 shadow-2xl animate-pop-in"
+        className="dialog-panel w-full max-w-[380px] animate-pop-in p-5"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start gap-3.5">
           <span
-            className={`grid h-10 w-10 shrink-0 place-items-center rounded-2xl ${
-              item.danger
-                ? "bg-red-500/15 text-red-400 border border-red-500/30"
-                : "bg-blue-600/15 text-blue-400 border border-blue-500/30 glow-accent"
+            className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg border ${
+              item.danger ? "border-danger/25 bg-danger/[0.08] text-danger" : "border-line bg-accent-surface text-accent-text"
             }`}
           >
-            <TriangleAlert size={19} />
+            <TriangleAlert size={17} />
           </span>
           <div className="min-w-0 flex-1">
-            <h3 id="confirm-title" className="text-[14.5px] font-bold tracking-tight text-ink">
+            <h3 id="confirm-title" className="text-[14px] font-semibold tracking-[-0.01em] text-ink">
               {item.title}
             </h3>
             {item.message && (
@@ -90,23 +88,15 @@ export default function ConfirmDialog() {
             )}
           </div>
         </div>
-        <div className="mt-5 flex justify-end gap-2.5">
-          <button
-            type="button"
-            onClick={() => answer(false)}
-            className="btn-ghost px-4 py-2 text-[12px] font-semibold"
-          >
+        <div className="mt-5 flex justify-end gap-2">
+          <button type="button" onClick={() => answer(false)} className="btn-ghost">
             {item.cancelLabel}
           </button>
           <button
             ref={confirmBtnRef}
             type="button"
             onClick={() => answer(true)}
-            className={`inline-flex min-h-10 items-center justify-center rounded-xl px-4 py-2 text-[12.5px] font-bold text-white shadow-md transition active:scale-[0.98] ${
-              item.danger
-                ? "bg-red-600 hover:bg-red-500 shadow-red-600/30"
-                : "btn-primary"
-            }`}
+            className={item.danger ? "btn-danger" : "btn-primary"}
           >
             {item.confirmLabel}
           </button>

@@ -4,6 +4,8 @@ node_modules/
 # build output
 dist/
 client/dist/
+client/playwright-report/
+client/test-results/
 
 # environment & secrets
 .env
@@ -24,3 +26,7 @@ server/uploads/*
 .DS_Store
 Thumbs.db
 *.log
+.tmp-*.png
+client/qa-seed.cjs
+client/qa-shot.cjs
+client/scripts/qa-preview.local.html

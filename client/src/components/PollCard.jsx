@@ -27,13 +27,13 @@ export default function PollCard({ msg, mine, meId, onVote, onClosePoll, canClos
   }
 
   return (
-    <div className={`mt-2.5 w-full min-w-[240px] ${mine ? "text-white" : "text-ink"}`}>
-      <p className="flex items-start gap-2 text-[13px] font-bold leading-snug">
-        <BarChart3 size={16} className={`mt-0.5 shrink-0 ${mine ? "text-sky-300" : "text-blue-400"}`} />
+    <div className={`mt-2.5 w-full min-w-[238px] ${mine ? "text-on-accent" : "text-ink"}`}>
+      <p className="flex items-start gap-2 text-[13px] font-semibold leading-snug">
+        <BarChart3 size={15} className={`mt-[3px] shrink-0 ${mine ? "text-on-accent/70" : "text-accent-text"}`} />
         <span className="min-w-0 break-words">{poll.question}</span>
       </p>
 
-      <div className="mt-2.5 space-y-2">
+      <div className="mt-2.5 space-y-1.5">
         {options.map((o) => {
           const count = counts.get(o.id) ?? 0;
           const pct = total ? Math.round((count / total) * 100) : 0;
@@ -44,38 +44,46 @@ export default function PollCard({ msg, mine, meId, onVote, onClosePoll, canClos
               type="button"
               onClick={() => vote(o.id)}
               disabled={!interactive}
-              title={closed ? "This poll is closed" : voted ? "Click to withdraw vote" : "Click to vote"}
-              className={`relative block w-full overflow-hidden rounded-xl border px-3 py-2 text-left transition-all duration-200 active:scale-[0.99] disabled:cursor-default ${
+              title={closed ? "This poll is closed" : voted ? "Withdraw vote" : "Vote"}
+              className={`relative block w-full overflow-hidden rounded-lg border px-2.5 py-2 text-left transition-colors duration-150 disabled:cursor-default ${
                 mine
-                  ? `border-white/30 ${voted ? "bg-white/20 ring-1 ring-white/50" : "bg-black/20 hover:bg-black/30"}`
-                  : `${
-                      voted
-                        ? "border-blue-500 bg-blue-600/15 ring-1 ring-blue-500/40"
-                        : "border-line/80 bg-raised/50 hover:border-blue-500/30 hover:bg-hover"
-                    }`
-              } ${closed ? "opacity-75" : ""}`}
+                  ? `border-on-accent/25 ${voted ? "bg-on-accent/15" : "bg-black/10"}`
+                  : voted
+                    ? "border-accent/50 bg-accent-surface"
+                    : "border-line bg-panel hover:border-ink/25 hover:bg-hover/50"
+              } ${closed ? "opacity-80" : ""}`}
             >
-              {/* Progress Bar background */}
+              {/* Result bar */}
               <span
                 aria-hidden
                 className={`absolute inset-y-0 left-0 transition-all duration-500 ease-out ${
                   voted
                     ? mine
-                      ? "bg-white/25"
-                      : "bg-blue-600/30"
+                      ? "bg-on-accent/20"
+                      : "bg-accent/25"
                     : mine
-                      ? "bg-white/10"
-                      : "bg-blue-500/10"
+                      ? "bg-on-accent/[0.09]"
+                      : "bg-ink/[0.06]"
                 }`}
                 style={{ width: `${pct}%` }}
               />
 
               <span className="relative flex items-center justify-between gap-3">
-                <span className="flex min-w-0 items-center gap-2 text-[12px] font-semibold leading-snug">
-                  {voted && <Check size={14} className={`shrink-0 font-extrabold ${mine ? "text-sky-300" : "text-blue-400"}`} />}
-                  <span className="min-w-0 break-words">{o.text}</span>
+                <span className="flex min-w-0 items-center gap-2 text-[12px] font-medium leading-snug">
+                  {voted && (
+                    <Check
+                      size={13}
+                      strokeWidth={2.6}
+                      className={`shrink-0 ${mine ? "text-on-accent" : "text-accent-text"}`}
+                    />
+                  )}
+                  <span className={`min-w-0 break-words ${voted ? "font-semibold" : ""}`}>{o.text}</span>
                 </span>
-                <span className={`shrink-0 text-[11px] font-bold tabular-nums ${mine ? "text-sky-200" : "text-blue-300"}`}>
+                <span
+                  className={`shrink-0 font-mono text-[10px] tabular-nums ${
+                    mine ? "text-on-accent/75" : voted ? "text-accent-text" : "text-muted"
+                  }`}
+                >
                   {pct}%
                 </span>
               </span>
@@ -84,31 +92,41 @@ export default function PollCard({ msg, mine, meId, onVote, onClosePoll, canClos
         })}
       </div>
 
-      <div className={`mt-2 flex items-center justify-between gap-2 text-[10.5px] font-medium ${mine ? "text-white/75" : "text-muted"}`}>
+      <div
+        className={`mt-1.5 flex items-center justify-between gap-2 font-mono text-[9px] uppercase tracking-[0.08em] ${
+          mine ? "text-on-accent/65" : "text-muted"
+        }`}
+      >
         <span className="tabular-nums">
           {total} vote{total === 1 ? "" : "s"}
-          {!closed && (myVote ? " · voted" : " · click to vote")}
-          {closed && " · closed"}
+          {!closed && myVote ? " · voted" : ""}
+          {closed ? " · closed" : ""}
         </span>
-        {closed && <Lock size={12} className="shrink-0" />}
-        {!closed && canClose && (
-          <button
-            type="button"
-            onClick={() => onClosePoll?.(msg.id, true)}
-            className="rounded-md px-2 py-0.5 font-bold text-red-300 hover:underline"
-          >
-            Close poll
-          </button>
-        )}
-        {closed && canClose && (
-          <button
-            type="button"
-            onClick={() => onClosePoll?.(msg.id, false)}
-            className="rounded-md px-2 py-0.5 font-bold text-blue-300 hover:underline"
-          >
-            Reopen
-          </button>
-        )}
+        <span className="flex items-center gap-2">
+          {closed && <Lock size={11} className="shrink-0" aria-label="Poll closed" />}
+          {!closed && canClose && (
+            <button
+              type="button"
+              onClick={() => onClosePoll?.(msg.id, true)}
+              className={`rounded px-1 py-0.5 font-sans text-[10px] font-semibold normal-case tracking-normal ${
+                mine ? "text-on-accent/85 hover:underline" : "text-danger hover:underline"
+              }`}
+            >
+              Close poll
+            </button>
+          )}
+          {closed && canClose && (
+            <button
+              type="button"
+              onClick={() => onClosePoll?.(msg.id, false)}
+              className={`rounded px-1 py-0.5 font-sans text-[10px] font-semibold normal-case tracking-normal hover:underline ${
+                mine ? "text-on-accent/85" : "text-accent-text"
+              }`}
+            >
+              Reopen
+            </button>
+          )}
+        </span>
       </div>
     </div>
   );

@@ -1,13 +1,15 @@
 {
-  "name": "hearth-chat",
+  "name": "catch-up",
   "private": true,
   "version": "1.0.0",
-  "description": "Hearth — real-time chat. Run server + client locally, no Docker.",
+  "description": "Catch Up real-time chat",
   "scripts": {
     "install:all": "npm --prefix server install && npm --prefix client install",
     "db:push": "npm --prefix server run prisma:push",
+    "db:migrate": "npm --prefix server run prisma:migrate",
     "dev:server": "npm --prefix server run dev",
     "dev:client": "npm --prefix client run dev",
+    "demo:seed": "node client/scripts/seed-demo.mjs",
     "build:client": "npm --prefix client run build"
   }
 }

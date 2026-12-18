@@ -20,6 +20,7 @@ export default [
         Buffer: "readonly",
         TextEncoder: "readonly",
         AbortController: "readonly",
+        AbortSignal: "readonly",
       },
     },
     rules: {

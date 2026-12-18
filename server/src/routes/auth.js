@@ -3,10 +3,9 @@ import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { prisma } from "../prisma.js";
-import { signToken, authMiddleware, UPLOADS_COOKIE, AUTH_COOKIE } from "../middleware/auth.js";
+import { readAuthToken, signToken, authMiddleware, UPLOADS_COOKIE, AUTH_COOKIE } from "../middleware/auth.js";
 import { disconnectSession, disconnectUser } from "../sockets/index.js";
-import { grantHistoryReceipts } from "../receipts.js";
-import { resolveUploadUrl, ownsUpload } from "../uploads.js";
+import { resolveStoredUpload, ownsUpload } from "../uploads.js";
 import {
   generateTotpSecret,
   verifyTotp,
@@ -14,7 +13,8 @@ import {
   encryptTotpSecret,
   decryptTotpSecret,
 } from "../totp.js";
-import { viewerContext, visibleWhere, maskPresence, emitPresenceUpdate, emitPresenceScopeChange } from "../social.js";
+import { emitPresenceUpdate } from "../social.js";
+import { accountMailEnabled, digestToken, issueAccountLink, lockAccount, requireVerifiedEmail } from "../accountEmail.js";
 import {
   validate,
   signupBody,
@@ -25,7 +25,9 @@ import {
   passwordChangeBody,
   updateProfileBody,
   sessionParams,
-  unsupportedClearAt,
+  accountEmailBody,
+  verifyEmailBody,
+  resetPasswordBody,
 } from "../validation.js";
 
 const router = Router();
@@ -46,7 +48,8 @@ function ipTruncate(req) {
   return String(req.ip ?? "").slice(0, 45) || null;
 }
 
-async function createSession(req, userId) {
+async function createSession(req, user) {
+  const userId = user.id;
   // Keep the table bounded: expired/revoked rows are dead weight, and a
   // single account shouldn't accumulate hundreds of active devices.
   const now = Date.now();
@@ -61,9 +64,14 @@ async function createSession(req, userId) {
       },
     })
     .catch(() => {});
-  const session = await prisma.session.create({
-    data: { userId, userAgent: uaTruncate(req), ip: ipTruncate(req) },
+  const session = await prisma.$transaction(async (tx) => {
+    await lockAccount(tx, userId);
+    const current = await tx.user.findUnique({ where: { id: userId } });
+    if (!current || current.passwordHash !== user.passwordHash ||
+        (requireVerifiedEmail && !current.emailVerifiedAt)) return null;
+    return tx.session.create({ data: { userId, userAgent: uaTruncate(req), ip: ipTruncate(req) } });
   });
+  if (!session) return null;
   const extra = await prisma.session
     .findMany({
       where: { userId, revokedAt: null },
@@ -84,7 +92,8 @@ async function createSession(req, userId) {
 // Kick off a session: create the row, sign the token with its id, set the
 // uploads cookie. Shared by signup, login and the 2FA second step.
 async function startSession(req, res, user, status = 200) {
-  const session = await createSession(req, user.id);
+  const session = await createSession(req, user);
+  if (!session) return res.status(401).json({ error: "Sign-in expired. Please try again." });
   const token = signToken(user, session.id);
   setAuthCookie(res, token);
   setUploadsCookie(res, token);
@@ -98,10 +107,9 @@ async function startSession(req, res, user, status = 200) {
       lastSeen: user.lastSeen,
       avatarUrl: user.avatarUrl ?? null,
       isAdmin: !!user.isAdmin,
-      statusEmoji: user.statusEmoji ?? null,
-      statusText: user.statusText ?? null,
-      statusClearAt: user.statusClearAt ?? null,
       totpEnabled: !!user.totpEnabled,
+      emailVerifiedAt: user.emailVerifiedAt,
+      accountEmailAvailable: accountMailEnabled,
     },
   };
   if (status === 201) res.status(201).json(body);
@@ -112,14 +120,12 @@ const publicUser = {
   id: true,
   username: true,
   email: true,
+  emailVerifiedAt: true,
   status: true,
   lastSeen: true,
   avatarUrl: true,
   isAdmin: true,
   isPrivate: true,
-  statusEmoji: true,
-  statusText: true,
-  statusClearAt: true,
 };
 
 // httpOnly cookie carrying the same JWT, scoped to /uploads only. Lets
@@ -168,36 +174,20 @@ router.post("/signup", validate({ body: signupBody }), async (req, res) => {
     // validation.js has already trimmed the username, lower-cased the email
     // and enforced the password rules — use the transformed copy as-is.
     const { username, email, password } = req.body;
-    const existing = await prisma.user.findFirst({
-      where: { OR: [{ email }, { username }] },
-    });
-    if (existing) {
-      return res.status(409).json({ error: "Username or email already taken." });
-    }
     const passwordHash = await bcrypt.hash(password, 10);
-    const user = await prisma.user.create({
-      data: { username, email, passwordHash },
-      select: publicUser,
+    const user = await prisma.$transaction(async (tx) => {
+      // Serialize same-handle signups, including case variants, without
+      // renaming handles already stored by earlier versions.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(LOWER(${username}), 0))`;
+      const matches = await tx.$queryRaw`
+        SELECT "id" FROM "User" WHERE "email" = ${email} OR LOWER("username") = LOWER(${username}) LIMIT 1
+      `;
+      if (matches.length) return null;
+      return tx.user.create({ data: { username, email, passwordHash } });
     });
-    // Auto-join PUBLIC rooms only (the seeded #general) so new users land
-    // with content. Joining every group was a privacy bug: a brand-new
-    // account could read the history of every private group ever created.
-    try {
-      const groups = await prisma.channel.findMany({
-        where: { isGroup: true, isPublic: true },
-        select: { id: true },
-      });
-      for (const g of groups) {
-        const exists = await prisma.channelMember.findUnique({
-          where: { userId_channelId: { userId: user.id, channelId: g.id } },
-        });
-        if (!exists) await prisma.channelMember.create({ data: { userId: user.id, channelId: g.id, acceptedAt: new Date() } });
-        // history receipts keep Seen math consistent as groups grow
-        await grantHistoryReceipts(g.id, [user.id]);
-      }
-    } catch (e) {
-      console.error("auto-join groups failed", e);
-    }
+    if (!user) return res.status(409).json({ error: "Username or email already taken." });
+    if (accountMailEnabled) queueAccountEmail("verify", email);
+    if (requireVerifiedEmail) return res.status(201).json({ requiresEmailVerification: true });
     await startSession(req, res, user, 201);
   } catch (e) {
     // a concurrent signup can win the unique race after our findFirst —
@@ -225,6 +215,7 @@ router.post("/login", validate({ body: loginBody }), async (req, res) => {
       if (payload.step !== "2fa") return res.status(401).json({ error: "Invalid sign-in token." });
       const user = await prisma.user.findUnique({ where: { id: payload.id } });
       if (!user?.totpEnabled) return res.status(401).json({ error: "Two-factor is no longer enabled." });
+      if (payload.credential !== credentialVersion(user)) return res.status(401).json({ error: "Sign-in expired. Please try again." });
       const ok = await verifySecondFactor(user, code);
       if (!ok) return res.status(401).json({ error: "Wrong code." });
       return startSession(req, res, user);
@@ -234,11 +225,15 @@ router.post("/login", validate({ body: loginBody }), async (req, res) => {
     if (!user) return res.status(401).json({ error: "Invalid credentials." });
     const ok = await bcrypt.compare(password, user.passwordHash);
     if (!ok) return res.status(401).json({ error: "Invalid credentials." });
+    if (requireVerifiedEmail && !user.emailVerifiedAt) {
+      queueAccountEmail("verify", user.email);
+      return res.json({ requiresEmailVerification: true });
+    }
 
     // 2FA enabled → password alone isn't enough; hand back a short-lived
     // temp token and let the client ask for the authenticator code.
     if (user.totpEnabled) {
-      const temp = jwt.sign({ id: user.id, username: user.username, step: "2fa" }, JWT_SECRET, {
+      const temp = jwt.sign({ id: user.id, step: "2fa", credential: credentialVersion(user) }, JWT_SECRET, {
         expiresIn: "10m",
       });
       return res.json({ requires2FA: true, tempToken: temp });
@@ -249,6 +244,66 @@ router.post("/login", validate({ body: loginBody }), async (req, res) => {
     res.status(500).json({ error: "Login failed." });
   }
 });
+
+function credentialVersion(user) {
+  return crypto.createHmac("sha256", JWT_SECRET).update(user.passwordHash).digest("hex");
+}
+
+function queueAccountEmail(purpose, email) {
+  issueAccountLink(purpose, email).catch(() => console.error("Account email delivery failed."));
+}
+
+for (const [path, purpose] of [["/verification-email", "verify"], ["/forgot-password", "reset"]]) {
+  router.post(path, validate({ body: accountEmailBody }), (req, res) => {
+    if (!accountMailEnabled) return res.status(503).json({ error: "Account email is unavailable on this server." });
+    queueAccountEmail(purpose, req.body.email);
+    res.status(202).json({ ok: true });
+  });
+}
+
+async function consumeAccountLink(purpose, token, updateAccount) {
+  const digest = digestToken(token);
+  const link = await prisma.accountLink.findUnique({ where: { digest } });
+  if (!link || link.purpose !== purpose || link.expiresAt <= new Date()) return null;
+  return prisma.$transaction(async (tx) => {
+    await lockAccount(tx, link.userId);
+    const result = await tx.accountLink.deleteMany({ where: { digest, purpose, expiresAt: { gt: new Date() } } });
+    if (!result.count) return null;
+    await updateAccount(tx, link.userId);
+    return link.userId;
+  });
+}
+
+router.post("/verify-email", validate({ body: verifyEmailBody }), async (req, res) => {
+  const userId = await consumeAccountLink("verify", req.body.token, (tx, id) =>
+    tx.user.update({ where: { id }, data: { emailVerifiedAt: new Date() } }));
+  if (!userId) return res.status(400).json({ error: "This verification link is invalid or expired. Request a new one." });
+  res.json({ ok: true });
+});
+
+router.post("/reset-password", validate({ body: resetPasswordBody }), async (req, res) => {
+  const { token, password } = req.body;
+  const userId = await consumeAccountLink("reset", token, async (tx, id) => {
+    await tx.user.update({ where: { id }, data: { passwordHash: await bcrypt.hash(password, 10) } });
+    await tx.session.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } });
+  });
+  if (!userId) return res.status(400).json({ error: "This reset link is invalid or expired. Request a new one." });
+  disconnectUser(req.app.get("io"), userId);
+  if (tokenFromRequestForAccount(req, userId)) {
+    clearAuthCookie(res);
+    clearUploadsCookie(res);
+  }
+  res.json({ ok: true });
+});
+
+function tokenFromRequestForAccount(req, userId) {
+  try {
+    const token = readAuthToken(req).token;
+    return !!token && jwt.verify(token, JWT_SECRET).id === userId;
+  } catch {
+    return false;
+  }
+}
 
 // Accept a 6-digit TOTP code or any unused backup code (stored bcrypt-
 // hashed; a match burns that code so a stolen list can't be replayed).
@@ -287,26 +342,16 @@ async function verifySecondFactor(user, code) {
 }
 
 router.get("/me", authMiddleware, async (req, res) => {
-  let user = await prisma.user.findUnique({
+  const user = await prisma.user.findUnique({
     where: { id: req.user.id },
-    // totpEnabled is only ever returned on /me (own account) — the public
-    // directory keeps using `publicUser` and never sees it
+    // Only the signed-in account sees its authenticator setting.
     select: { ...publicUser, totpEnabled: true },
   });
   if (!user) return res.status(404).json({ error: "User not found." });
-  // lazily expire a custom status whose clear-time has passed (no cron
-  // needed — first viewer after the deadline wipes it)
-  if (user.statusClearAt && user.statusClearAt <= new Date()) {
-    user = await prisma.user.update({
-      where: { id: user.id },
-      data: { statusEmoji: null, statusText: null, statusClearAt: null },
-      select: { ...publicUser, totpEnabled: true },
-    });
-  }
   // refresh the uploads cookie on every session check — an existing
   // logged-in user (valid localStorage token) silently picks it up here
   if (req.token) setUploadsCookie(res, req.token);
-  res.json({ user: { ...user, totpEnabled: user.totpEnabled ?? false } });
+  res.json({ user: { ...user, totpEnabled: user.totpEnabled ?? false, accountEmailAvailable: accountMailEnabled } });
 });
 
 // POST /api/auth/logout — revoke THIS device's session (if the token names
@@ -314,14 +359,10 @@ router.get("/me", authMiddleware, async (req, res) => {
 // discarded; with its session revoked it would 401 on next use anyway.
 router.post("/logout", authMiddleware, async (req, res) => {
   if (req.user.sid) {
-    try {
-      await prisma.session.update({
-        where: { id: req.user.sid },
-        data: { revokedAt: new Date() },
-      });
-    } catch {
-      /* already revoked/gone — nothing to do */
-    }
+    await prisma.session.updateMany({
+      where: { id: req.user.sid, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
     disconnectSession(req.app.get("io"), req.user.sid);
   }
   clearAuthCookie(res);
@@ -480,7 +521,7 @@ router.patch("/me", authMiddleware, validate({ body: updateProfileBody }), async
     if (raw === null || raw === "") {
       data.avatarUrl = null;
     } else {
-      const filename = resolveUploadUrl(raw);
+      const filename = await resolveStoredUpload(raw);
       const ext = (filename?.split(".").pop() ?? "").toLowerCase();
       if (!filename || !["jpg", "jpeg", "png", "gif", "webp"].includes(ext)) {
         return res.status(400).json({ error: "Avatar must be an uploaded image." });
@@ -491,66 +532,15 @@ router.patch("/me", authMiddleware, validate({ body: updateProfileBody }), async
       data.avatarUrl = `/uploads/${filename}`;
     }
   }
-  if (body.statusEmoji !== undefined || body.statusText !== undefined || body.statusClearAt !== undefined) {
-    // the schema already trimmed/limited emoji and text
-    const emoji = body.statusEmoji ?? "";
-    const text = body.statusText ?? "";
-    // a deadline was explicitly requested (null means "no deadline")
-    const deadlineRequested = body.statusClearAt !== undefined && body.statusClearAt !== null;
-    let clearAt = null;
-    if (deadlineRequested && body.statusClearAt !== unsupportedClearAt) {
-      const d = new Date(body.statusClearAt);
-      clearAt = Number.isNaN(d.getTime()) || d <= new Date() ? null : d; // past/invalid → already expired
-    }
-    if (!emoji && !text) {
-      // no content → clear the status outright
-      data.statusEmoji = null;
-      data.statusText = null;
-      data.statusClearAt = null;
-    } else if (deadlineRequested && !clearAt) {
-      // a deadline was asked for but is invalid/already past → clear now
-      data.statusEmoji = null;
-      data.statusText = null;
-      data.statusClearAt = null;
-    } else {
-      data.statusEmoji = emoji || null;
-      data.statusText = text || null;
-      data.statusClearAt = clearAt;
-    }
-  }
-  // Instagram-style privacy toggle — strangers stop seeing presence/status
-  // the moment this lands (the emit below masks their cached copies too).
-  // `booleanish` means the string "false" can no longer flip this to true.
   if (body.isPrivate !== undefined) data.isPrivate = body.isPrivate;
   if (Object.keys(data).length === 0) return res.status(400).json({ error: "Nothing to update." });
   const user = await prisma.user.update({ where: { id: req.user.id }, data, select: publicUser });
-  // Live presence/status change: public accounts broadcast to everyone,
-  // private accounts only to themselves + accepted followers/following.
-  // Going private additionally pushes a masked beat to the whole world
-  // first, so no stale "online" dot survives on a stranger's sidebar.
-  const io = req.app.get("io");
-  if (io) {
-    if ("isPrivate" in data && data.isPrivate) {
-      await emitPresenceScopeChange(io, user);
-    } else if ("isPrivate" in data || "statusEmoji" in data || "statusText" in data) {
-      await emitPresenceUpdate(io, user);
-    }
-  }
+  if ("isPrivate" in data) await emitPresenceUpdate(req.app.get("io"), user);
   res.json({ user });
 });
 
-// Directory of users (for starting DMs / adding to rooms) — excludes self
-// and blocked pairs, hides private accounts you have no follow edge with,
-// masks their presence, and NEVER exposes emails (handles are the identity).
-const { email: _directoryEmail, ...directorySelect } = publicUser;
-router.get("/users", authMiddleware, async (req, res) => {
-  const ctx = await viewerContext(req.user.id);
-  const users = await prisma.user.findMany({
-    where: visibleWhere(ctx),
-    select: directorySelect,
-    orderBy: { username: "asc" },
-  });
-  res.json({ users: maskPresence(users, ctx) });
-});
+
+// Retain the old response shape for installed clients without exposing a directory.
+router.get("/users", authMiddleware, (_req, res) => res.json({ users: [] }));
 
 export default router;

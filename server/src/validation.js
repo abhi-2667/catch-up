@@ -31,7 +31,7 @@ export const optionalId = z.preprocess(blankToUndefined, id.optional());
 // A user may be referenced by id or by @handle (profile deep links).
 export const profileKey = z
   .preprocess(single, z.string({ error: "User not found." }))
-  .transform((s) => s.trim().replace(/^@/, ""))
+  .transform((s) => s.trim())
   .refine((s) => s.length > 0 && s.length <= 64, "User not found.");
 
 // ISO date cursor. Rejecting garbage here keeps invalid dates from reaching
@@ -82,12 +82,21 @@ const email = z
 
 const password = z
   .string({ error: REQUIRED("Password") })
-  .min(6, "Password must be at least 6 characters.")
-  .max(128, "Password is too long.");
+  .max(128, "Password is too long.")
+  .refine((value) => [...value].length >= 15, "Use at least 15 characters.")
+  .refine((value) => Buffer.byteLength(value, "utf8") <= 72, "Password exceeds 72 bytes. Use fewer characters.");
 
 export const signupBody = z.object({
   username,
   email,
+  password,
+});
+
+const accountToken = z.string().regex(/^[0-9a-f]{64}$/, "Invalid account link.");
+export const accountEmailBody = z.object({ email });
+export const verifyEmailBody = z.object({ token: accountToken });
+export const resetPasswordBody = z.object({
+  token: accountToken,
   password,
 });
 
@@ -147,36 +156,8 @@ export const twoFactorDisableBody = z.object({
   password: z.string().min(1).max(128, "Password is too long.").optional(),
 });
 
-export const unsupportedClearAt = "__invalid__";
-
-// A note is rendered in a two-line speech bubble above an avatar. Keep the
-// server-side cap in sync with the client so an accepted note always fits.
-export const NOTE_TEXT_MAX = 22;
-
 export const updateProfileBody = z.object({
   avatarUrl: z.union([z.string().trim().max(500, "Avatar URL is too long."), z.null()]).optional(),
-  statusEmoji: z
-    .union([z.string(), z.null()])
-    .optional()
-    .transform((v) =>
-      v === undefined || v === null ? v : Array.from(v.trim()).slice(0, 16).join("")
-    ),
-  statusText: z
-    .union([z.string(), z.null()])
-    .optional()
-    .transform((v) =>
-      v === undefined || v === null ? v : v.trim().slice(0, NOTE_TEXT_MAX)
-    ),
-  // Kept as a validated ISO string (or null) so the route can distinguish
-  // "no deadline" from "a deadline that is already in the past".
-  statusClearAt: z
-    .union([z.string().trim(), z.date(), z.null()])
-    .optional()
-    .transform((v) => {
-      if (v === undefined || v === null) return v;
-      const d = new Date(v);
-      return Number.isNaN(d.getTime()) ? unsupportedClearAt : d.toISOString();
-    }),
   isPrivate: booleanish.optional(),
 });
 
@@ -251,6 +232,8 @@ export const pollVoteBody = z.object({ optionId: id });
 
 export const pollCloseBody = z.object({ closed: booleanish.optional() });
 
+const sequenceCursor = z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(0).max(2147483647));
+
 export const messageListQuery = z.object({
   limit: clampedLimit(50, 100),
   before: dateCursor("before").optional(),
@@ -258,6 +241,8 @@ export const messageListQuery = z.object({
   after: dateCursor("after").optional(),
   afterId: optionalId,
   around: optionalId,
+  afterSequence: sequenceCursor.optional(),
+  throughSequence: sequenceCursor.optional(),
 });
 
 export const messageSearchQuery = z.object({
@@ -289,16 +274,15 @@ export const userSearchQuery = z.object({
       (v) => (v === undefined || v === null ? "" : single(v)),
       z.string({ error: "Search text must be a string." })
     )
-    // usernames are matched case-insensitively everywhere else (mentions,
-    // login) — lower-case here so "Alice" finds "alice"
-    .transform((s) => s.trim().replace(/^@/, "").toLowerCase().slice(0, 100)),
+    .transform((s) => s.trim().replace(/^@/, "")),
 });
 
 export const adminReportsQuery = z.object({
   status: z.preprocess(
-    (v) => (single(v) === "DISMISSED" ? "DISMISSED" : "OPEN"),
-    z.enum(["OPEN", "DISMISSED"])
+    (v) => (["DISMISSED", "RESOLVED"].includes(single(v)) ? single(v) : "OPEN"),
+    z.enum(["OPEN", "DISMISSED", "RESOLVED"])
   ),
+  cursor: id.optional(),
 });
 
 // ---- push -----------------------------------------------------------------
@@ -355,7 +339,7 @@ const attachmentDraft = z
 export const socketSendMessage = z.object({
   channelId: id,
   content: messageContent.optional().default(""),
-  clientId: z.string().trim().max(64, "Invalid client id.").optional(),
+  clientId: z.string({ error: "A send ID is required." }).trim().min(1, "A send ID is required.").max(64, "Invalid client id."),
   attachment: z.union([attachmentDraft, z.null()]).optional(),
   replyToId: z.union([id, z.null()]).optional(),
   poll: z.union([pollDraft, z.null()]).optional(),

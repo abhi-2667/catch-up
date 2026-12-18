@@ -1,5 +1,5 @@
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
@@ -12,6 +12,7 @@ model User {
   username     String          @unique
   email        String          @unique
   passwordHash String
+  emailVerifiedAt DateTime?
   status       String          @default("OFFLINE")
   avatarUrl    String?
   lastSeen     DateTime        @default(now())
@@ -19,7 +20,7 @@ model User {
   // server-wide moderator: can delete any message, see all reports
   isAdmin      Boolean         @default(false)
 
-  // custom status (Slack-style): emoji + text with an optional auto-clear
+  // Historical profile notes from older installations.
   statusEmoji   String?
   statusText    String?
   statusClearAt DateTime?
@@ -30,10 +31,7 @@ model User {
   totpEnabled Boolean         @default(false)
   backupCodes String?
 
-  // Instagram-style privacy: a private account hides its presence, last-seen
-  // and custom status from everyone except accepted followers (and vice
-  // versa), and only appears in discovery for people it has a follow edge
-  // with. Messages still arrive — they land in the recipient's requests.
+  // Hide online and last-active status from other accounts.
   isPrivate   Boolean         @default(false)
 
   sessions     Session[]
@@ -53,6 +51,22 @@ model User {
   following    Follow[]        @relation("FollowAsFollower")  // edges where I follow
   followers    Follow[]        @relation("FollowAsFollowing") // edges where they follow me
   reports      MessageReport[]
+  followUps    FollowUp[]
+  accountLinks AccountLink[]
+  groupDecisions Message[] @relation("DecisionMarkers")
+  assignedDecisions Message[] @relation("DecisionOwners")
+  reviewedReports MessageReport[] @relation("ReportReviewers")
+}
+
+model AccountLink {
+  userId String
+  purpose String
+  digest String @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, purpose])
 }
 
 // One row per signed-in device/browser. The JWT carries the session id
@@ -98,12 +112,7 @@ model UserBlock {
   @@unique([blockerId, blockedId])
 }
 
-// Instagram-style follow edge. `accepted` is a normal follow (instant for
-// public accounts); `pending` is a request against a private account. The
-// edge drives discovery visibility, presence privacy, and the DM rule: your
-// message lands in someone's inbox only once THEY follow you — otherwise it
-// sits in their message requests until accepted (or the thread is re-opened
-// by replying, messaging, or following back).
+// Historical follow records from older installations.
 model Follow {
   id          String   @id @default(uuid())
   followerId  String
@@ -124,12 +133,16 @@ model MessageReport {
   messageId  String
   reporterId String
   reason     String?
-  status     String   @default("OPEN") // OPEN or DISMISSED
+  status     String   @default("OPEN") // OPEN, DISMISSED or RESOLVED
+  reviewedAt DateTime?
+  reviewedById String?
+  reviewedBy User? @relation("ReportReviewers", fields: [reviewedById], references: [id], onDelete: SetNull)
   createdAt  DateTime @default(now())
   message    Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
   reporter   User     @relation(fields: [reporterId], references: [id], onDelete: Cascade)
 
   @@unique([messageId, reporterId])
+  @@index([status, createdAt, id])
 }
 
 model Channel {
@@ -138,20 +151,21 @@ model Channel {
   isGroup   Boolean         @default(false)
   // canonical sorted pair of user ids for DMs ("a:b"); unique so two
   // simultaneous "new chat" requests can't create duplicate conversations.
-  // NULL for groups (SQLite allows many NULLs in a unique index).
+  // NULL for groups.
   dmKey     String?         @unique
-  // public rooms (the seeded #general) are auto-joined by every new account.
-  // Private groups must stay private — this flag is what makes that possible.
+  // Marks historical public rooms; membership is required for access.
   isPublic  Boolean         @default(false)
   // when true, only admins can add members (default: everyone can)
   onlyAdminsCanAdd Boolean    @default(false)
   // group rooms may carry an uploaded picture (/uploads/... url)
   imageUrl  String?
   createdAt DateTime        @default(now())
+  lastMessageSequence Int   @default(0)
 
   members   ChannelMember[]
   messages  Message[]
   polls     Poll[]
+  followUps FollowUp[]
 }
 
 model ChannelMember {
@@ -165,14 +179,17 @@ model ChannelMember {
   // this member hasn't taken the conversation into their inbox yet — it
   // shows in their "Message requests" section. `hiddenAt` marks a declined
   // request: gone from their side entirely (reads/sends/fan-out all stop;
-  // messaging them again, or following each other, re-opens it).
+  // choosing to start the conversation yourself re-opens it).
   acceptedAt DateTime?
   hiddenAt   DateTime?
+  readingMessageId String?
+  readingMessage Message? @relation("ReadingPosition", fields: [readingMessageId], references: [id], onDelete: SetNull)
   createdAt DateTime @default(now())
   user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
   channel   Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
 
   @@unique([userId, channelId])
+  @@index([readingMessageId])
 }
 
 model Message {
@@ -180,6 +197,8 @@ model Message {
   content   String
   senderId  String
   channelId String
+  clientId  String?
+  sequence  Int
   isRead    Boolean  @default(false)
   readAt    DateTime?
   isEdited  Boolean  @default(false)
@@ -193,6 +212,8 @@ model Message {
   attachment Attachment?
   poll     Poll?
   receipts MessageReceipt[]
+  followUps FollowUp[]
+  readingMembers ChannelMember[] @relation("ReadingPosition")
 
   // quote-reply: the original survives as a stub if the target is deleted
   replyToId String?
@@ -208,13 +229,24 @@ model Message {
   pinnedAt   DateTime?
   pinnedById String?
   pinner     User?     @relation("MessagePins", fields: [pinnedById], references: [id], onDelete: SetNull)
+  decisionAt DateTime?
+  decisionById String?
+  decisionBy User? @relation("DecisionMarkers", fields: [decisionById], references: [id], onDelete: SetNull)
+  decisionOwnerId String?
+  decisionOwner User? @relation("DecisionOwners", fields: [decisionOwnerId], references: [id], onDelete: SetNull)
+  decisionDueOn DateTime? @db.Date
+  decisionCompletedAt DateTime?
 
-  @@index([channelId, createdAt])
+  @@index([channelId, createdAt, id])
+  @@index([channelId, decisionAt])
+  @@index([decisionOwnerId, decisionCompletedAt, decisionDueOn])
+  @@unique([senderId, clientId])
+  @@unique([channelId, sequence])
 }
 
 // @mentions: one row per (@message, @target) so the sidebar can count
 // "unread messages that mention me" with a single grouped query instead of
-// re-parsing message content (SQLite has no scalar arrays).
+// re-parsing message content.
 model Mention {
   id        String   @id @default(uuid())
   messageId String
@@ -337,8 +369,36 @@ model Upload {
   uploaderId String
   mimeType   String
   size       Int
+  data       Bytes?
   createdAt  DateTime @default(now())
   uploader   User     @relation(fields: [uploaderId], references: [id], onDelete: Cascade)
 
   @@index([uploaderId])
+}
+
+// Personal action items with an optional pointer to the source message.
+model FollowUp {
+  id          String   @id @default(uuid())
+  ownerId     String
+  channelId   String
+  messageId   String?
+  body        String
+  dueOn       DateTime? @db.Date
+  remindAt    DateTime?
+  remindedAt  DateTime?
+  reminderClaimId String?
+  reminderRetryAt DateTime?
+  reminderAttempts Int @default(0)
+  completedAt DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  owner   User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  channel Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  message Message? @relation(fields: [messageId], references: [id], onDelete: SetNull)
+
+  @@index([ownerId, createdAt, id])
+  @@index([ownerId, channelId, createdAt, id])
+  @@index([channelId])
+  @@index([messageId])
 }

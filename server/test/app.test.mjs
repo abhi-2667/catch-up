@@ -6,8 +6,13 @@ import "dotenv/config";
 // Match production: async route errors (rejected promises) must reach the
 // error handler instead of becoming unhandled rejections.
 import "express-async-errors";
+import { randomUUID } from "node:crypto";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
 import { createRequire } from "module";
 import fsp from "fs/promises";
 import path from "path";
@@ -26,15 +31,18 @@ import {
   mimeMatches,
 } from "../src/uploads.js";
 import { totp, verifyTotp, generateTotpSecret } from "../src/totp.js";
+import followUpRoutes from "../src/routes/followUps.js";
 import authRoutes from "../src/routes/auth.js";
 import channelRoutes from "../src/routes/channels.js";
 import messageRoutes from "../src/routes/messages.js";
 import userBlockRoutes from "../src/routes/blocks.js";
 import socialRoutes from "../src/routes/social.js";
 import adminRoutes from "../src/routes/admin.js";
+import digestRoutes from "../src/routes/digest.js";
 import uploadRoutes from "../src/routes/uploads.js";
 import pushRoutes from "../src/routes/push.js";
 import { registerSocketHandlers } from "../src/sockets/index.js";
+import { deliverDueReminders } from "../src/reminders.js";
 
 const require = createRequire(import.meta.url);
 const { io: connectClient } = require("../../client/node_modules/socket.io-client");
@@ -67,8 +75,8 @@ function emitAck(socket, event, payload, ms = 3000) {
   });
 }
 
-async function connect(token) {
-  const s = connectClient(base, { auth: { token }, forceNew: true });
+async function connect(token, address = base) {
+  const s = connectClient(address, { auth: { token }, forceNew: true });
   openSockets.push(s);
   await new Promise((r, j) => {
     s.on("connect", r);
@@ -80,7 +88,7 @@ async function connect(token) {
 async function signup(username) {
   const { token, user } = await api("/api/auth/signup", {
     method: "POST",
-    body: { username, email: `${username}@t.test`, password: "secret123" },
+    body: { username, email: `${username}@t.test`, password: "existing-test-passphrase" },
   });
   userIds.push(user.id);
   return { token, user };
@@ -90,11 +98,13 @@ before(async () => {
   const app = express();
   app.use(express.json({ limit: "1mb" }));
   app.use("/api/auth", authRoutes);
+  app.use("/api/follow-ups", followUpRoutes);
   app.use("/api/channels", channelRoutes);
   app.use("/api/messages", messageRoutes);
   app.use("/api/users", userBlockRoutes);
   app.use("/api/users", socialRoutes);
   app.use("/api/admin", adminRoutes);
+  app.use("/api/digest", digestRoutes);
   app.use("/api/uploads", uploadRoutes);
   app.use("/api/push", pushRoutes);
   server = http.createServer(app);
@@ -501,7 +511,7 @@ test("removeUploadFile deletes the whole filename (no off-by-one slice)", async 
   const abs = path.join(UPLOAD_DIR, name);
   await fsp.writeFile(abs, "x");
   try {
-    removeUploadFile(`/uploads/${name}`);
+    await removeUploadFile(`/uploads/${name}`);
     await assert.rejects(fsp.access(abs), "the stored file should be gone");
   } finally {
     await fsp.unlink(abs).catch(() => {});
@@ -535,7 +545,7 @@ test("uploads: magic bytes enforced and ownership recorded", async () => {
     body: fake,
   });
   assert.equal(bad.status, 400);
-  removeUploadFile(attachment.url);
+  await removeUploadFile(attachment.url);
 });
 
 test("upload ACL: owner, room member and avatar allowed; outsider denied", async () => {
@@ -555,6 +565,7 @@ test("upload ACL: owner, room member and avatar allowed; outsider denied", async
       data: {
         name: `acl_${stamp()}`,
         isGroup: true,
+        lastMessageSequence: 1,
         members: { create: [{ userId: userA.id, role: "ADMIN" }, { userId: userB.id }] },
       },
     });
@@ -563,6 +574,7 @@ test("upload ACL: owner, room member and avatar allowed; outsider denied", async
         channelId: group.id,
         senderId: userA.id,
         content: "file",
+        sequence: 1,
         attachment: {
           create: {
             url: `/uploads/${filename}`,
@@ -612,7 +624,7 @@ test("upload ACL: owner, room member and avatar allowed; outsider denied", async
     assert.equal(mimeMatches("image/png", "text/plain"), false);
     assert.equal(mimeMatches("text/markdown", "text/plain"), true);
   } finally {
-    removeUploadFile(`/uploads/${filename}`);
+    await removeUploadFile(`/uploads/${filename}`);
     await fsp.unlink(abs).catch(() => {});
   }
 });
@@ -724,7 +736,12 @@ test("blocks: neither side can DM across a block; directories hide each other", 
   const { token: tokA, user: userA } = await signup(`t_blk_${stamp()}`);
   const { token: tokB, user: userB } = await signup(`t_blkb_${stamp()}`);
   // sanity: DM works before the block
-  await api("/api/channels/dm", { method: "POST", body: { userId: userB.id }, token: tokA });
+  const { channel } = await api("/api/channels/dm", { method: "POST", body: { userId: userB.id }, token: tokA });
+  const sA = await connect(tokA);
+  const sB = await connect(tokB);
+  const draft = { channelId: channel.id, clientId: "before-block", content: "Before the block" };
+  const sent = await emitAck(sA, "send_message", draft);
+  assert.ok(sent.id);
   await api(`/api/users/${userB.id}/block`, { method: "PUT", token: tokA });
   await assert.rejects(api("/api/channels/dm", { method: "POST", body: { userId: userB.id }, token: tokA }), /blocked/i);
   await assert.rejects(
@@ -737,9 +754,28 @@ test("blocks: neither side can DM across a block; directories hide each other", 
   assert.equal(dirB.users.some((u) => u.id === userA.id), false, "blocked hides blocker from directory");
   const { blocking } = await api("/api/users/blocks", { token: tokA });
   assert.equal(blocking.some((u) => u.id === userB.id), true);
+  for (const [socket, token] of [[sA, tokA], [sB, tokB]]) {
+    const rejected = await emitAck(socket, "send_message", {
+      channelId: channel.id, content: "Blocked send", clientId: randomUUID(),
+    });
+    assert.equal(rejected.code, "DM_BLOCKED");
+    assert.equal((await api("/api/channels/" + channel.id, { token })).channel.directBlocked, true);
+    await assert.rejects(api("/api/messages/" + sent.id + "/reactions", {
+      method: "PUT", token, body: { emoji: "👍", active: true },
+    }), /403/);
+  }
+  assert.equal((await emitAck(sA, "send_message", draft)).id, sent.id, "committed retries still acknowledge");
+  assert.equal(await prisma.message.count({ where: { channelId: channel.id } }), 1);
   // unblock restores DMs
   await api(`/api/users/${userB.id}/block`, { method: "DELETE", token: tokA });
   await api("/api/channels/dm", { method: "POST", body: { userId: userA.id }, token: tokB });
+  const restored = await emitAck(sB, "send_message", {
+    channelId: channel.id, clientId: "after-unblock", content: "After unblocking",
+  });
+  assert.ok(restored.id);
+  assert.equal((await api("/api/channels/" + channel.id, { token: tokB })).channel.directBlocked, false);
+  sA.close();
+  sB.close();
   assert.ok(userA.id && userB.id);
 });
 
@@ -805,7 +841,7 @@ test("server admin: sees all reports and can delete any message", async () => {
   assert.ok(userA.id && userB.id);
 });
 
-test("archive is personal; deleting a DM destroys it for both sides", async () => {
+test("archive is personal and whole-conversation deletion is retired", async () => {
   const { token: tokA, user: userA } = await signup(`t_arc_${stamp()}`);
   const { token: tokB, user: userB } = await signup(`t_arcb_${stamp()}`);
   const { token: tokC, user: userC } = await signup(`t_arcc_${stamp()}`);
@@ -818,21 +854,21 @@ test("archive is personal; deleting a DM destroys it for both sides", async () =
   assert.equal(listB.channels.find((c) => c.id === channel.id)?.archived, false, "peer's sidebar unaffected");
   const sB = await connect(tokB);
   await emitAck(sB, "send_message", { channelId: channel.id, content: "history here", clientId: "a1" });
-  // non-members can't nuke it; groups refuse deletion outright
-  await assert.rejects(api(`/api/channels/${channel.id}`, { method: "DELETE", token: tokC }), /403/);
+  // The retired endpoint cannot delete history for any caller.
+  await assert.rejects(api(`/api/channels/${channel.id}`, { method: "DELETE", token: tokC }), /410/);
   const { channel: grp } = await api("/api/channels/group", {
     method: "POST",
     body: { name: `g_${stamp()}`, memberIds: [] },
     token: tokA,
   });
-  await assert.rejects(api(`/api/channels/${grp.id}`, { method: "DELETE", token: tokA }), /400/);
-  // A deletes the DM → it's gone for B too, messages and all
-  await api(`/api/channels/${channel.id}`, { method: "DELETE", token: tokA });
+  await assert.rejects(api(`/api/channels/${grp.id}`, { method: "DELETE", token: tokA }), /410/);
+  await assert.rejects(api(`/api/channels/${channel.id}`, { method: "DELETE", token: tokA }), /410/);
   const afterA = await api("/api/channels", { token: tokA });
   const afterB = await api("/api/channels", { token: tokB });
-  assert.equal(afterA.channels.some((c) => c.id === channel.id), false, "gone from my sidebar");
-  assert.equal(afterB.channels.some((c) => c.id === channel.id), false, "gone from the peer's sidebar");
-  await assert.rejects(api(`/api/messages/${channel.id}`, { token: tokB }), /403/, "history is inaccessible");
+  assert.equal(afterA.channels.find((c) => c.id === channel.id)?.archived, true);
+  assert.equal(afterB.channels.find((c) => c.id === channel.id)?.archived, false);
+  const history = await api(`/api/messages/${channel.id}`, { token: tokB });
+  assert.equal(history.messages[0].content, "history here");
   sB.close();
   assert.ok(userA.id && userB.id && userC.id);
 });
@@ -872,7 +908,7 @@ test("socket moderation: admins delete live, rejections ack instantly (never the
 
 test("join_room requires membership — an outsider can't eavesdrop on a room", async () => {
   const { token: tokA, user: userA } = await signup(`t_jr_${stamp()}`);
-  const { token: tokB, user: userB } = await signup(`t_jrb_${stamp()}`);
+  const { user: userB } = await signup(`t_jrb_${stamp()}`);
   const { token: tokC, user: userC } = await signup(`t_jrc_${stamp()}`);
   const { channel } = await api("/api/channels/dm", { method: "POST", body: { userId: userB.id }, token: tokA });
   const sA = await connect(tokA);
@@ -978,7 +1014,7 @@ test("TOTP: RFC 6238 vectors, live roundtrip, wrong codes rejected", () => {
 test("sessions: login devices are listed, individually revocable, and 'sign out others' works", async () => {
   const uname = `t_sess_${stamp()}`;
   const { token: tok1 } = await signup(uname);
-  const loginBody = { email: `${uname}@t.test`, password: "secret123" };
+  const loginBody = { email: `${uname}@t.test`, password: "existing-test-passphrase" };
   const { token: tok2 } = await api("/api/auth/login", { method: "POST", body: loginBody });
 
   const list = await api("/api/auth/sessions", { token: tok1 });
@@ -1003,14 +1039,14 @@ test("sessions: login devices are listed, individually revocable, and 'sign out 
 test("password change: verifies the current password and revokes other devices", async () => {
   const uname = `t_pw_${stamp()}`;
   const { token: tok1 } = await signup(uname);
-  const loginBody = { email: `${uname}@t.test`, password: "secret123" };
+  const loginBody = { email: `${uname}@t.test`, password: "existing-test-passphrase" };
   const { token: tok2 } = await api("/api/auth/login", { method: "POST", body: loginBody });
 
   await assert.rejects(
     api("/api/auth/password", {
       method: "POST",
       token: tok1,
-      body: { currentPassword: "wrongpass", newPassword: "newsecret123" },
+      body: { currentPassword: "wrongpass", newPassword: "updated-test-passphrase" },
     }),
     /403/,
     "wrong current password is rejected"
@@ -1018,7 +1054,7 @@ test("password change: verifies the current password and revokes other devices",
   await api("/api/auth/password", {
     method: "POST",
     token: tok1,
-    body: { currentPassword: "secret123", newPassword: "newsecret123" },
+    body: { currentPassword: "existing-test-passphrase", newPassword: "updated-test-passphrase" },
   });
   await assert.rejects(api("/api/auth/me", { token: tok2 }), /401/, "other device revoked");
   const me = await api("/api/auth/me", { token: tok1 });
@@ -1030,7 +1066,7 @@ test("password change: verifies the current password and revokes other devices",
   );
   const fresh = await api("/api/auth/login", {
     method: "POST",
-    body: { email: loginBody.email, password: "newsecret123" },
+    body: { email: loginBody.email, password: "updated-test-passphrase" },
   });
   assert.ok(fresh.token, "new password works");
 });
@@ -1040,7 +1076,7 @@ test("cookie auth: httpOnly session, Origin CSRF gate, logout clears", async () 
   const res = await fetch(`${base}/api/auth/signup`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username: uname, email: `${uname}@t.test`, password: "secret123" }),
+    body: JSON.stringify({ username: uname, email: `${uname}@t.test`, password: "existing-test-passphrase" }),
   });
   assert.equal(res.status, 201);
   const created = await res.json();
@@ -1093,7 +1129,7 @@ test("logout disconnects that session's live socket immediately", async () => {
 
 test("2FA: setup → enable → login challenge → TOTP and backup codes, consumed once", async () => {
   const uname = `t_2fa_${stamp()}`;
-  const loginBody = { email: `${uname}@t.test`, password: "secret123" };
+  const loginBody = { email: `${uname}@t.test`, password: "existing-test-passphrase" };
   const { token: tok } = await signup(uname);
 
   await assert.rejects(
@@ -1104,7 +1140,7 @@ test("2FA: setup → enable → login challenge → TOTP and backup codes, consu
   const { secret, otpauth } = await api("/api/auth/2fa/setup", {
     method: "POST",
     token: tok,
-    body: { password: "secret123" },
+    body: { password: "existing-test-passphrase" },
   });
   assert.ok(secret && otpauth.includes(secret), "setup hands back secret + otpauth URI");
 
@@ -1116,7 +1152,7 @@ test("2FA: setup → enable → login challenge → TOTP and backup codes, consu
     api("/api/auth/2fa/enable", {
       method: "POST",
       token: tok,
-      body: { code: wrong, password: "secret123" },
+      body: { code: wrong, password: "existing-test-passphrase" },
     }),
     /400/,
     "enable refuses a wrong code"
@@ -1125,7 +1161,7 @@ test("2FA: setup → enable → login challenge → TOTP and backup codes, consu
   const enabled = await api("/api/auth/2fa/enable", {
     method: "POST",
     token: tok,
-    body: { code: real, password: "secret123" },
+    body: { code: real, password: "existing-test-passphrase" },
   });
   assert.equal(enabled.ok, true);
   assert.equal(enabled.backupCodes.length, 10, "ten one-time backup codes");
@@ -1167,7 +1203,7 @@ test("2FA: setup → enable → login challenge → TOTP and backup codes, consu
 });
 
 test("polls: send, vote (move + withdraw), live fan-out, close gating, sidebar preview", async () => {
-  const { token: tokA, user: userA } = await signup(`t_polla_${stamp()}`);
+  const { token: tokA } = await signup(`t_polla_${stamp()}`);
   const { token: tokB, user: userB } = await signup(`t_pollb_${stamp()}`);
   const { channel } = await api("/api/channels/group", {
     method: "POST",
@@ -1256,7 +1292,7 @@ test("polls: send, vote (move + withdraw), live fan-out, close gating, sidebar p
 });
 
 test("media gallery: members list room attachments, outsiders are shut out, deletions drop out", async () => {
-  const { token: tokA, user: userA } = await signup(`t_mediaa_${stamp()}`);
+  const { token: tokA } = await signup(`t_mediaa_${stamp()}`);
   const { token: tokB, user: userB } = await signup(`t_mediab_${stamp()}`);
   const { token: tokC } = await signup(`t_mediac_${stamp()}`);
   const { channel } = await api("/api/channels/group", {
@@ -1288,36 +1324,29 @@ test("media gallery: members list room attachments, outsiders are shut out, dele
   sA.close();
 });
 
-test("custom status: set via /me, fanned out live, past deadline clears", async () => {
-  const { token: tokA, user: userA } = await signup(`t_stata_${stamp()}`);
-  const { token: tokB } = await signup(`t_statb_${stamp()}`);
-
-  const sB = await connect(tokB);
-  const seen = [];
-  sB.on("presence:update", (e) => e.userId === userA.id && seen.push(e));
-
-  const set = await api("/api/auth/me", {
-    method: "PATCH",
-    token: tokA,
-    body: { statusEmoji: "☕", statusText: "Coffee run", statusClearAt: null },
+test("presence stays inside conversations and can be hidden immediately", async () => {
+  const { token: owner, user: a } = await signup("t_pres_" + stamp());
+  const { token: peer, user: b } = await signup("t_peer_" + stamp());
+  const { token: outsider } = await signup("t_out_" + stamp());
+  await api("/api/channels/group", { method: "POST", token: owner, body: { name: "Private group", memberIds: [b.id] } });
+  const [knownSocket, unknownSocket] = await Promise.all([connect(peer), connect(outsider)]);
+  const outsiderEvents = [];
+  unknownSocket.on("presence:update", (event) => {
+    if (event.userId === a.id) outsiderEvents.push(event);
   });
-  assert.equal(set.user.statusText, "Coffee run");
-  await new Promise((r) => setTimeout(r, 250));
-  assert.equal(seen.length, 1, "status change fans out to other clients");
-  assert.equal(seen[0].statusEmoji, "☕", "fan-out carries the emoji");
-
-  const me = await api("/api/auth/me", { token: tokA });
-  assert.equal(me.user.statusEmoji, "☕", "status sticks across requests");
-
-  // a deadline already in the past clears the status outright
-  const cleared = await api("/api/auth/me", {
-    method: "PATCH",
-    token: tokA,
-    body: { statusEmoji: "☕", statusText: "Coffee run", statusClearAt: new Date(Date.now() - 1000).toISOString() },
+  const knownEvents = [];
+  knownSocket.on("presence:update", (event) => {
+    if (event.userId === a.id) knownEvents.push(event);
   });
-  assert.equal(cleared.user.statusText, null, "past deadline clears instead of saving");
-  assert.equal(cleared.user.statusEmoji, null);
-  sB.close();
+  const ownerSocket = await connect(owner);
+  await api("/api/auth/me", { method: "PATCH", token: owner, body: { isPrivate: true } });
+  await delay(200);
+  assert.deepEqual(outsiderEvents, []);
+  assert.equal(knownEvents.at(-1)?.status, null);
+  const { channels } = await api("/api/channels", { token: peer });
+  assert.equal(channels[0].members.find((member) => member.id === a.id).status, null);
+  await assert.rejects(api("/api/auth/me", { method: "PATCH", token: owner, body: { statusText: "Old story" } }), /400/);
+  ownerSocket.close();
 });
 
 test("push: vapid key, subscribe stores the endpoint, unsubscribe removes it", async () => {
@@ -1364,7 +1393,7 @@ test("request validation: bad input 400s before the DB; values are transformed",
   // body middleware normalizes before the route sees it: email case/space
   const login = await api("/api/auth/login", {
     method: "POST",
-    body: { email: `  ${username.toUpperCase()}@T.TEST  `, password: "secret123" },
+    body: { email: `  ${username.toUpperCase()}@T.TEST  `, password: "existing-test-passphrase" },
   });
   assert.ok(login.token, "upper-case/padded email still logs in");
 
@@ -1376,61 +1405,12 @@ test("request validation: bad input 400s before the DB; values are transformed",
   await assert.rejects(api(`/api/messages/${user.id}?before=yesterday`, { token }), /400/);
 
   // unknown body keys are dropped (no isAdmin escalation through PATCH /me)
-  const patched2 = await api("/api/auth/me", { method: "PATCH", token, body: { statusText: "hi", isAdmin: true } });
+  const patched2 = await api("/api/auth/me", { method: "PATCH", token, body: { isPrivate: true, isAdmin: true } });
   assert.equal(patched2.user.isAdmin, false, "unknown fields never reach Prisma");
 });
 
-test("follow graph: public follows land instantly, private accounts pend, accept/decline close the loop", async () => {
-  const { token: tokA, user: userA } = await signup(`t_fol_${stamp()}`);
-  const { token: tokB, user: userB } = await signup(`t_folb_${stamp()}`);
-  const { token: tokC, user: userC } = await signup(`t_folc_${stamp()}`);
-
-  // public account: follow is instant and one-directional
-  const f1 = await api(`/api/users/${userB.id}/follow`, { method: "PUT", token: tokA });
-  assert.equal(f1.relation.iFollow, "accepted");
-  assert.equal(f1.relation.theyFollow, "none");
-  // profile resolves by @handle (the shareable /u/:username link shape)
-  const prof = await api(`/api/users/${userB.username}/profile`, { token: tokA });
-  assert.equal(prof.user.username, userB.username);
-  assert.equal(prof.counts.followers, 1);
-  assert.equal(prof.relation.iFollow, "accepted");
-  assert.equal("email" in prof.user, false, "profiles never expose email");
-  // idempotent re-follow doesn't double-count
-  await api(`/api/users/${userB.id}/follow`, { method: "PUT", token: tokA });
-  assert.equal((await api(`/api/users/${userB.id}/profile`, { token: tokA })).counts.followers, 1);
-  // unfollow drops the edge
-  const f2 = await api(`/api/users/${userB.id}/follow`, { method: "DELETE", token: tokA });
-  assert.equal(f2.relation.iFollow, "none");
-
-  // private account: follow pends until they accept
-  const patched = await api("/api/auth/me", { method: "PATCH", token: tokC, body: { isPrivate: true } });
-  assert.equal(patched.user.isPrivate, true, "privacy toggle lands on /me");
-  const p1 = await api(`/api/users/${userC.id}/follow`, { method: "PUT", token: tokA });
-  assert.equal(p1.relation.iFollow, "pending");
-  const reqs = await api("/api/users/follow-requests", { token: tokC });
-  assert.ok(reqs.users.some((u) => u.id === userA.id), "recipient sees the pending follow");
-  const reqsA = await api("/api/users/follow-requests", { token: tokA });
-  assert.equal(reqsA.users.some((u) => u.id === userC.id), false, "outgoing requests never show as incoming");
-
-  // accept → accepted from both views
-  const acc = await api(`/api/users/${userA.id}/follow/accept`, { method: "POST", token: tokC });
-  assert.equal(acc.relation.theyFollow, "accepted");
-  assert.equal((await api(`/api/users/${userC.id}/profile`, { token: tokA })).relation.iFollow, "accepted");
-
-  // decline removes the requester's edge entirely
-  const { token: tokD, user: userD } = await signup(`t_fold_${stamp()}`);
-  await api(`/api/users/${userC.id}/follow`, { method: "PUT", token: tokD });
-  const dec = await api(`/api/users/${userD.id}/follow/decline`, { method: "POST", token: tokC });
-  assert.equal(dec.relation.theyFollow, "none");
-  const reqs2 = await api("/api/users/follow-requests", { token: tokC });
-  assert.equal(reqs2.users.some((u) => u.id === userD.id), false, "declined request disappears");
-
-  await assert.rejects(api(`/api/users/${userA.id}/follow`, { method: "PUT", token: tokA }), /can't follow/i);
-  assert.ok(userA.id && userB.id && userC.id && userD.id);
-});
-
-test("message requests: pending bucket + peek-read, reply/accept/follow-heal continue, decline goes dark", async () => {
-  const { token: tokA, user: userA } = await signup(`t_req_${stamp()}`);
+test("message requests: pending bucket + peek-read, reply and accept continue, decline goes dark", async () => {
+  const { token: tokA } = await signup(`t_req_${stamp()}`);
   const { token: tokB, user: userB } = await signup(`t_reqb_${stamp()}`);
 
   // A opens the DM — B doesn't follow A, so it's a request on B's side
@@ -1460,7 +1440,7 @@ test("message requests: pending bucket + peek-read, reply/accept/follow-heal con
 
   // decline: gone from D's sidebar, unreadable, unsendable — sender keeps
   // the thread and only ever sees delivered, never read
-  const { token: tokC, user: userC } = await signup(`t_reqc_${stamp()}`);
+  const { token: tokC } = await signup(`t_reqc_${stamp()}`);
   const { token: tokD, user: userD } = await signup(`t_reqd_${stamp()}`);
   const { channel: dm2 } = await api("/api/channels/dm", { method: "POST", body: { userId: userD.id }, token: tokC });
   const sC = await connect(tokC);
@@ -1477,85 +1457,455 @@ test("message requests: pending bucket + peek-read, reply/accept/follow-heal con
   assert.equal(cView.messages.find((m) => m.id === sent2.id).isRead, false, "a declined thread never shows Seen");
 
   // explicit accept endpoint takes the request into the inbox
-  const { token: tokE, user: userE } = await signup(`t_reqe_${stamp()}`);
+  const { token: tokE } = await signup(`t_reqe_${stamp()}`);
   const { token: tokF, user: userF } = await signup(`t_reqf_${stamp()}`);
   const { channel: dm3 } = await api("/api/channels/dm", { method: "POST", body: { userId: userF.id }, token: tokE });
   assert.equal((await api("/api/channels", { token: tokF })).channels.find((c) => c.id === dm3.id).isRequest, true);
   const acc = await api(`/api/channels/${dm3.id}/accept`, { method: "POST", token: tokF });
   assert.equal(acc.channel.isRequest, false, "accept moves it into the inbox");
 
-  // following back heals the pair DM (Instagram: their thread jumps in)
-  const { token: tokG, user: userG } = await signup(`t_reqg_${stamp()}`);
-  const { token: tokH, user: userH } = await signup(`t_reqh_${stamp()}`);
-  const { channel: dm4 } = await api("/api/channels/dm", { method: "POST", body: { userId: userG.id }, token: tokH });
-  assert.equal((await api("/api/channels", { token: tokG })).channels.find((c) => c.id === dm4.id).isRequest, true);
-  await api(`/api/users/${userH.id}/follow`, { method: "PUT", token: tokG });
-  const healed = (await api("/api/channels", { token: tokG })).channels.find((c) => c.id === dm4.id);
-  assert.equal(healed.isRequest, false, "following back moves their thread into your inbox");
-
-  // a pre-existing follow lands new DMs straight in the inbox
-  const { token: tokI, user: userI } = await signup(`t_reqi_${stamp()}`);
-  const { token: tokJ, user: userJ } = await signup(`t_reqj_${stamp()}`);
-  await api(`/api/users/${userI.id}/follow`, { method: "PUT", token: tokJ }); // J follows I
-  const { channel: dm5 } = await api("/api/channels/dm", { method: "POST", body: { userId: userJ.id }, token: tokI });
-  const rowJ = (await api("/api/channels", { token: tokJ })).channels.find((c) => c.id === dm5.id);
-  assert.equal(rowJ.isRequest, false, "a peer who follows you gets the DM directly");
-  assert.ok(userA.id && userB.id && userC.id && userD.id && userE.id && userF.id && userG.id && userH.id && userI.id && userJ.id);
 });
 
-test("discovery: handle search ranks mutuals, private strangers stay hidden, presence masks until accepted", async () => {
-  const { token: tokA, user: userA } = await signup(`t_dis_${stamp()}`);
-  const { token: tokB, user: userB } = await signup(`t_disb_${stamp()}`);
-  const { token: tokC, user: userC } = await signup(`t_disc_${stamp()}`);
-  // explicit shared room: signup no longer auto-joins private groups, so the
-  // mutual-room ranking needs a real group both accounts belong to
+test("discovery: new accounts get no room or people directory, including legacy public rooms", async () => {
+  const { token, user: finder } = await signup("t_finder_" + stamp());
+  const { token: owner, user: target } = await signup("t_target_" + stamp());
+  const legacyPublic = await prisma.channel.create({ data: {
+    name: "Legacy public test", isGroup: true, isPublic: true, members: { create: { userId: target.id } },
+  } });
+  try {
+    const { token: newcomer } = await signup("t_new_" + stamp());
+    assert.deepEqual((await api("/api/channels", { token: newcomer })).channels, []);
+    assert.deepEqual((await api("/api/auth/users", { token: newcomer })).users, []);
+    assert.deepEqual((await api("/api/users/search", { token: newcomer })).users, []);
+    assert.deepEqual((await api("/api/users/suggested", { token: newcomer })).users, []);
+    await api("/api/auth/me", { method: "PATCH", token: owner, body: { isPrivate: true } });
+    const { users } = await api("/api/users/search?q=@" + target.username, { token: newcomer });
+    assert.deepEqual(users.map((user) => user.id), [target.id]);
+    assert.equal("status" in users[0], false);
+    assert.equal("email" in users[0], false);
+    const link = await api("/api/users/@" + target.username + "/profile", { token: newcomer });
+    assert.equal(link.user.id, target.id);
+    await assert.rejects(api("/api/users/" + target.id + "/follow", { method: "PUT", token }), /404/);
+    await api("/api/users/" + finder.id + "/block", { method: "PUT", token: owner });
+    assert.deepEqual((await api("/api/users/search?q=" + target.username, { token })).users, []);
+    await assert.rejects(api("/api/users/@" + target.username + "/profile", { token }), /404/);
+  } finally {
+    await prisma.channel.delete({ where: { id: legacyPublic.id } });
+  }
+});
+
+test("reading spots are private and only point to live messages in that conversation", async () => {
+  const { token: owner } = await signup("t_checkpoint_" + stamp());
+  const { token: peer, user: member } = await signup("t_reader_" + stamp());
+  const { token: outsider } = await signup("t_outread_" + stamp());
+  const { channel } = await api("/api/channels/group", {
+    method: "POST", token: owner, body: { name: "Project notes", memberIds: [member.id] },
+  });
+  const { channel: another } = await api("/api/channels/group", {
+    method: "POST", token: owner, body: { name: "Other notes", memberIds: [member.id] },
+  });
+  const socket = await connect(owner);
+  const first = await emitAck(socket, "send_message", { channelId: channel.id, content: "First section", clientId: randomUUID() });
+  const later = await emitAck(socket, "send_message", { channelId: channel.id, content: "Second section", clientId: randomUUID() });
+  const pointPath = "/api/channels/" + channel.id + "/reading-point";
+  const saved = await api(pointPath, { method: "PUT", token: owner, body: { messageId: first.id } });
+  assert.deepEqual(saved.readingPoint, { messageId: first.id, sequence: first.sequence });
+  const getChat = async (token) => (await api("/api/channels", { token })).channels.find((item) => item.id === channel.id);
+  assert.deepEqual((await getChat(owner)).readingPoint, saved.readingPoint);
+  assert.equal((await getChat(peer)).readingPoint, null);
+  assert.equal((await getChat(owner)).latestSequence - saved.readingPoint.sequence, 1);
+  await assert.rejects(api(pointPath, { method: "PUT", token: outsider, body: { messageId: first.id } }), /404/);
+  await assert.rejects(api("/api/channels/" + another.id + "/reading-point", {
+    method: "PUT", token: owner, body: { messageId: first.id },
+  }), /404/);
+  await api("/api/messages/" + first.id, { method: "DELETE", token: owner });
+  assert.equal((await getChat(owner)).readingPoint, null);
+  await assert.rejects(api(pointPath, { method: "PUT", token: owner, body: { messageId: first.id } }), /404/);
+  await api(pointPath, { method: "PUT", token: owner, body: { messageId: later.id } });
+  assert.equal((await api(pointPath, { method: "PUT", token: owner, body: { messageId: null } })).readingPoint, null);
+  assert.equal((await getChat(owner)).readingPoint, null);
+});
+
+test("follow-ups are owner-only, safe to retry, and stop being accessible after leaving a group", async () => {
+  const { token: owner, user: a } = await signup("t_noter_" + stamp());
+  const { token: peer, user: b } = await signup("t_notep_" + stamp());
+  const { token: outsider } = await signup("t_notex_" + stamp());
+  const { channel } = await api("/api/channels/group", { method: "POST", token: owner, body: { name: "Project", memberIds: [b.id] } });
+  const { channel: other } = await api("/api/channels/group", { method: "POST", token: owner, body: { name: "Other", memberIds: [b.id] } });
+  const socket = await connect(owner);
+  const message = await emitAck(socket, "send_message", { channelId: channel.id, content: "Approve the estimate", clientId: randomUUID() });
+  assert.ok(message.id);
+  const draft = { id: randomUUID(), channelId: channel.id, messageId: message.id, body: "Ask for approval Friday", dueOn: "2028-02-29" };
+  await assert.rejects(api("/api/follow-ups", { method: "POST", token: outsider, body: draft }), /404/);
+  await assert.rejects(api("/api/follow-ups", { method: "POST", token: owner, body: { ...draft, channelId: other.id } }), /404/);
+  const [first, replay] = await Promise.all([1, 2].map(() => api("/api/follow-ups", { method: "POST", token: owner, body: draft })));
+  assert.equal(first.note.id, replay.note.id);
+  assert.equal(first.note.dueOn, "2028-02-29");
+  assert.equal(first.note.messageId, message.id);
+  assert.deepEqual((await api("/api/follow-ups?channelId=" + channel.id, { token: peer })).notes, []);
+  const noteURL = "/api/follow-ups/" + first.note.id;
+  await assert.rejects(api(noteURL, { method: "DELETE", token: peer }), /404/);
+  await assert.rejects(api(noteURL, { method: "PATCH", token: peer, body: { done: true } }), /404/);
+  await assert.rejects(api(noteURL, { method: "PATCH", token: owner, body: { dueOn: "2027-02-29" } }), /400/);
+  const moved = await api(noteURL, { method: "PATCH", token: owner, body: { dueOn: "2028-03-01" } });
+  assert.equal(moved.note.dueOn, "2028-03-01");
+  const unplanned = await api(noteURL, { method: "PATCH", token: owner, body: { dueOn: null } });
+  assert.equal(unplanned.note.dueOn, null);
+  const complete = await api(noteURL, { method: "PATCH", token: owner, body: { done: true, body: "Approved on Friday" } });
+  assert.ok(complete.note.completedAt);
+  assert.equal(complete.note.body, "Approved on Friday");
+  await api("/api/messages/" + message.id, { method: "DELETE", token: owner });
+  const { notes } = await api("/api/follow-ups", { token: owner });
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].messageId, null);
+  const reopened = await api(noteURL, { method: "PATCH", token: owner, body: { done: false } });
+  assert.equal(reopened.note.completedAt, null);
+  const ownSecond = await api("/api/follow-ups", { method: "POST", token: peer, body: { id: randomUUID(), channelId: channel.id, body: "Check figures" } });
+  await api("/api/channels/" + channel.id + "/members/" + b.id, { method: "DELETE", token: owner });
+  assert.deepEqual((await api("/api/follow-ups", { token: peer })).notes, []);
+  await assert.rejects(api("/api/follow-ups/" + ownSecond.note.id, { method: "PATCH", token: peer, body: { done: true } }), /404/);
+  await api(noteURL, { method: "DELETE", token: owner });
+  assert.deepEqual((await api("/api/follow-ups", { token: owner })).notes, []);
+  assert.ok(a.id);
+});
+
+async function startDeliveryServer() {
+  const child = spawn(process.execPath, [fileURLToPath(new URL("../src/index.js", import.meta.url))], {
+    env: { ...process.env, PORT: "0" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const exited = once(child, "exit");
+  let output = "";
+  child.stderr.on("data", (data) => { output += data; });
+  async function stop() {
+    child.kill();
+    await exited;
+  }
+  try {
+    const address = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Test server startup timed out")), 10_000);
+      child.stdout.on("data", (data) => {
+        output += data;
+        const ready = output.match(/API \+ Socket\.io listening on http:\/\/localhost:(\d+)/);
+        if (ready) {
+          clearTimeout(timer);
+          resolve(`http://127.0.0.1:${ready[1]}`);
+        }
+      });
+      exited.then(([code]) => {
+        clearTimeout(timer);
+        reject(new Error(`Test server exited with code ${code}`));
+      }, (error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
+    });
+    return { address, stop };
+  } catch (error) {
+    await stop().catch(() => {});
+    throw new Error(`${error.message}\n${output}`, { cause: error });
+  }
+}
+
+test("reminders retry failures, reclaim expired work, and reject stale completions", async () => {
+  const { token, user } = await signup("reminder_" + stamp());
+  const peer = await signup("reminder_peer_" + stamp());
+  const { channel } = await api("/api/channels/group", {
+    method: "POST", token, body: { name: "Reminder recovery", memberIds: [peer.user.id] },
+  });
+  const now = new Date();
+  const remindAt = new Date(now.getTime() - 1000).toISOString();
+  const { note } = await api("/api/follow-ups", {
+    method: "POST", token, body: { id: randomUUID(), channelId: channel.id, body: "Test reminder", remindAt },
+  });
+  const read = () => prisma.followUp.findUniqueOrThrow({ where: { id: note.id } });
+  let attempts = 0;
+  const failing = async (ownerId, id) => {
+    if (id !== note.id) return;
+    assert.equal(ownerId, user.id);
+    attempts += 1;
+    throw new Error("Provider unavailable");
+  };
+  await Promise.all([
+    deliverDueReminders({ now, deliver: failing }),
+    deliverDueReminders({ now, deliver: failing }),
+  ]);
+  const failed = await read();
+  assert.equal(attempts, 1);
+  assert.equal(failed.remindedAt, null);
+  assert.ok(failed.reminderRetryAt > now);
+  await deliverDueReminders({ now, deliver: failing });
+  assert.equal(attempts, 1);
+
+  // Simulate a process that claimed the job and exited before recording its result.
+  await prisma.followUp.update({
+    where: { id: note.id }, data: { reminderClaimId: randomUUID(), reminderAttempts: 2 },
+  });
+  const rescheduled = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
+  await deliverDueReminders({
+    now: failed.reminderRetryAt,
+    deliver: async (_ownerId, id) => {
+      if (id !== note.id) return;
+      attempts += 1;
+      await api("/api/follow-ups/" + id, { method: "PATCH", token, body: { remindAt: rescheduled } });
+    },
+  });
+  const replaced = await read();
+  assert.equal(attempts, 2);
+  assert.equal(replaced.remindAt.toISOString(), rescheduled);
+  assert.equal(replaced.remindedAt, null);
+  assert.equal(replaced.reminderAttempts, 0);
+  await deliverDueReminders({ now: new Date(rescheduled), deliver: async (_ownerId, id) => {
+    if (id === note.id) attempts += 1;
+  } });
+  assert.equal(attempts, 3);
+  assert.ok((await read()).remindedAt);
+});
+
+test("delivery: a send without an ack survives restart, and concurrent retries return one message", async () => {
+  const { token, user } = await signup(`retry${stamp()}`);
+  const { user: peer } = await signup(`peer${stamp()}`);
+  const { channel } = await api("/api/channels/group", {
+    token,
+    method: "POST",
+    body: { name: "Delivery checks", memberIds: [peer.id] },
+  });
+  const draft = { channelId: channel.id, clientId: "original-draft", content: "Persist once" };
+  let original;
+  const first = await startDeliveryServer();
+  try {
+    const sender = await connect(token, first.address);
+    sender.emit("send_message", draft); // Disconnect without requesting an acknowledgement.
+    const lookup = { senderId_clientId: { senderId: user.id, clientId: draft.clientId } };
+    for (let attempt = 0; attempt < 100 && !original; attempt++) {
+      original = await prisma.message.findUnique({ where: lookup });
+      if (!original) await delay(25);
+    }
+    assert.ok(original, "the first process committed the message");
+    sender.close();
+  } finally {
+    await first.stop();
+  }
+
+  const second = await startDeliveryServer();
+  try {
+    const sender = await connect(token, second.address);
+    const otherDevice = await connect(token, second.address);
+    const retried = await Promise.all([
+      emitAck(sender, "send_message", draft),
+      emitAck(otherDevice, "send_message", draft),
+    ]);
+    for (const message of retried) {
+      assert.equal(message.id, original.id);
+      assert.equal(message.sequence, 1);
+    }
+
+    const newDraft = { ...draft, clientId: "concurrent-draft" };
+    const initialRace = await Promise.all([
+      emitAck(sender, "send_message", newDraft),
+      emitAck(otherDevice, "send_message", newDraft),
+    ]);
+    assert.ok(initialRace[0].id);
+    assert.equal(initialRace[0].id, initialRace[1].id);
+    assert.equal(initialRace[0].sequence, 2);
+    assert.equal(await prisma.message.count({ where: { channelId: channel.id } }), 2);
+    sender.close();
+    otherDevice.close();
+  } finally {
+    await second.stop();
+  }
+});
+
+test("delivery: a member can page missed messages in commit order up to a fixed snapshot", async () => {
+  const { token } = await signup(`catchup${stamp()}`);
+  const { token: readerToken, user: reader } = await signup(`reader${stamp()}`);
+  const { token: outsider } = await signup(`other${stamp()}`);
+  const { channel } = await api("/api/channels/group", {
+    token,
+    method: "POST",
+    body: { name: "Catch-up checks", memberIds: [reader.id] },
+  });
+  const sender = await connect(token);
+  for (let sequence = 1; sequence <= 6; sequence++) {
+    const sent = await emitAck(sender, "send_message", { channelId: channel.id, content: `Message ${sequence}`, clientId: randomUUID() });
+    assert.equal(sent.sequence, sequence);
+  }
+  const route = `/api/messages/${channel.id}`;
+  const snapshot = await api(`${route}?limit=2`, { token: readerToken });
+  assert.equal(snapshot.latestSequence, 6);
+  await emitAck(sender, "send_message", { channelId: channel.id, content: "Beyond snapshot", clientId: randomUUID() });
+  const first = await api(`${route}?limit=2&afterSequence=2&throughSequence=6`, { token: readerToken });
+  const second = await api(`${route}?limit=2&afterSequence=4&throughSequence=6`, { token: readerToken });
+  assert.deepEqual(first.messages.map((message) => message.sequence), [3, 4]);
+  assert.equal(first.hasMoreAfter, true);
+  assert.deepEqual(second.messages.map((message) => message.sequence), [5, 6]);
+  assert.equal(second.hasMoreAfter, false);
+  await assert.rejects(api(`${route}?afterSequence=2`, { token: outsider }), /403/);
+  await assert.rejects(api(`${route}?afterSequence=-1`, { token: readerToken }), /400/);
+});
+
+test("people search matches a single whole handle and treats underscores literally", async () => {
+  const suffix = stamp();
+  const { token } = await signup(`finder_${suffix}`);
+  const { user: exact } = await signup(`case_${suffix}`);
+  const { user: longer } = await signup(`case_${suffix}kid`);
+  const { user: wildcard } = await signup(`casex${suffix}`);
   await api("/api/channels/group", {
     method: "POST",
-    body: { name: `dis_shared_${stamp()}`, memberIds: [userB.id] },
-    token: tokA,
+    body: { name: "Shared group", memberIds: [longer.id] },
+    token,
   });
-  await api("/api/auth/me", { method: "PATCH", token: tokC, body: { isPrivate: true } });
+  const { users } = await api(`/api/users/search?q=@${exact.username.toUpperCase()}`, { token });
+  assert.equal(users[0].id, exact.id);
+  assert.deepEqual(users.map((user) => user.id), [exact.id]);
+  assert.deepEqual((await api("/api/users/search?q=case_", { token })).users, []);
+  assert.ok(!users.some((user) => user.id === wildcard.id));
+  assert.ok(users.every((user) => !("email" in user)));
+});
 
-  // directory: public peers visible, private strangers invisible, no emails
-  const dir = await api("/api/auth/users", { token: tokA });
-  assert.ok(dir.users.some((u) => u.id === userB.id), "public peers stay in the directory");
-  assert.equal(dir.users.some((u) => u.id === userC.id), false, "private strangers stay out of the directory");
-  assert.equal(dir.users.every((u) => !("email" in u)), true, "the directory never exposes emails");
+test("group invitations respect blocks and notify members from REST", async () => {
+  const { token: owner } = await signup(`invite_${stamp()}`);
+  const { token: blockedToken, user: blocked } = await signup(`blocked_${stamp()}`);
+  const { token: friendToken, user: friend } = await signup(`invitee_${stamp()}`);
+  const ownerId = (await api("/api/auth/me", { token: owner })).user.id;
+  await api(`/api/users/${ownerId}/block`, { method: "PUT", token: blockedToken });
+  await assert.rejects(
+    api("/api/channels/group", { method: "POST", body: { name: "Invalid group", memberIds: [blocked.id] }, token: owner }),
+    /403/,
+  );
+  const socket = await connect(friendToken);
+  const [[event], { channel }] = await Promise.all([
+    once(socket, "channel:new", { signal: globalThis.AbortSignal.timeout(5000) }),
+    api("/api/channels/group", {
+      method: "POST",
+      body: { name: "Server notification", memberIds: [friend.id] },
+      token: owner,
+    }),
+  ]);
+  assert.equal(event.channelId, channel.id);
+  await assert.rejects(
+    api(`/api/channels/${channel.id}/members`, { method: "POST", body: { memberIds: [blocked.id] }, token: owner }),
+    /403/,
+  );
+  assert.ok(!(await api("/api/channels", { token: blockedToken })).channels.some((row) => row.id === channel.id));
+});
 
-  // handle search resolves @handle with mutual-room context, no email
-  const s1 = await api(`/api/users/search?q=@${userB.username}`, { token: tokA });
-  const hit = s1.users.find((u) => u.id === userB.id);
-  assert.ok(hit, "search resolves an @handle");
-  assert.ok((hit.mutuals ?? 0) >= 1, "shared rooms rank the result");
-  assert.equal("email" in hit, false);
+test("decision assignments and the catch-up digest respect membership and ownership", async () => {
+  const organizer = await signup("t_digest_o_" + stamp());
+  const assignee = await signup("t_digest_a_" + stamp());
+  const peer = await signup("t_digest_p_" + stamp());
+  const outsider = await signup("t_digest_x_" + stamp());
+  const { channel } = await api("/api/channels/group", {
+    method: "POST", token: organizer.token, body: { name: "Digest work", memberIds: [assignee.user.id, peer.user.id] },
+  });
+  const socket = await connect(organizer.token);
+  const first = await emitAck(socket, "send_message", { channelId: channel.id, content: "Draft approved", clientId: randomUUID() });
+  const next = await emitAck(socket, "send_message", { channelId: channel.id, content: "Publish tomorrow", clientId: randomUUID() });
+  assert.ok(first.id && next.id);
+  const markedPath = "/api/messages/" + first.id + "/decision";
+  const taskPath = markedPath + "-task";
+  await api(markedPath, { method: "PUT", token: organizer.token, body: { marked: true } });
+  const day = new Date().toISOString().slice(0, 10);
+  for (const [token, ownerId, status] of [
+    [peer.token, peer.user.id, 403],
+    [organizer.token, outsider.user.id, 400],
+    [outsider.token, outsider.user.id, 404],
+  ]) {
+    await assert.rejects(api(taskPath, { method: "PUT", token, body: { ownerId } }), new RegExp(String(status)));
+  }
+  const { decision } = await api(taskPath, { method: "PUT", token: organizer.token, body: { ownerId: assignee.user.id, dueOn: day } });
+  assert.equal(decision.decisionOwner.id, assignee.user.id);
+  assert.equal(decision.decisionDueOn.slice(0, 10), day);
+  await assert.rejects(api(taskPath, { method: "PUT", token: assignee.token, body: { dueOn: "2099-01-01" } }), /403/);
+  await assert.rejects(api(taskPath, { method: "PUT", token: peer.token, body: { done: true } }), /403/);
 
-  // private stranger not findable — until a follow edge exists
-  const s2 = await api(`/api/users/search?q=${userC.username}`, { token: tokA });
-  assert.equal(s2.users.some((u) => u.id === userC.id), false, "private strangers aren't searchable");
-  await api(`/api/users/${userC.id}/follow`, { method: "PUT", token: tokA });
-  const s3 = await api(`/api/users/search?q=${userC.username}`, { token: tokA });
-  const found = s3.users.find((u) => u.id === userC.id);
-  assert.ok(found, "a pending follow unlocks discoverability");
-  assert.equal(found.status, null, "presence stays masked until the follow is accepted");
-  assert.equal(found.presenceHidden, true);
+  await api("/api/channels/" + channel.id + "/reading-point", {
+    method: "PUT", token: assignee.token, body: { messageId: first.id },
+  });
+  const { note } = await api("/api/follow-ups", {
+    method: "POST", token: assignee.token, body: { id: randomUUID(), channelId: channel.id, body: "Private follow-up", dueOn: day },
+  });
+  const myDigest = await api("/api/digest?day=" + day, { token: assignee.token });
+  assert.equal(myDigest.reading.find((item) => item.channelId === channel.id)?.messageId, first.id);
+  assert.equal(myDigest.reading.find((item) => item.channelId === channel.id)?.count, 1);
+  assert.ok(myDigest.followUps.some((item) => item.id === note.id));
+  assert.ok(myDigest.assigned.some((item) => item.id === first.id));
+  const otherDigest = await api("/api/digest?day=" + day, { token: peer.token });
+  assert.equal(otherDigest.followUps.some((item) => item.id === note.id), false);
+  assert.equal(otherDigest.assigned.some((item) => item.id === first.id), false);
+  assert.ok(otherDigest.decisions.some((item) => item.id === first.id));
+  const outsideDigest = await api("/api/digest?day=" + day, { token: outsider.token });
+  assert.deepEqual([outsideDigest.reading, outsideDigest.followUps, outsideDigest.assigned, outsideDigest.decisions], [[], [], [], []]);
 
-  // suggestions: mutual-room people you don't chat with, never yourself
-  const sug = await api("/api/users/suggested", { token: tokA });
-  assert.ok(sug.users.some((u) => u.id === userB.id), "mutual-room peers are suggested");
-  assert.equal(sug.users.some((u) => u.id === userA.id), false, "you're never suggested to yourself");
-  assert.ok(sug.users.length <= 5, "suggestions stay a short list");
+  const complete = await api(taskPath, { method: "PUT", token: assignee.token, body: { done: true } });
+  assert.ok(complete.decision.decisionCompletedAt);
+  const replay = await api(taskPath, { method: "PUT", token: assignee.token, body: { done: true } });
+  assert.equal(replay.decision.decisionCompletedAt, complete.decision.decisionCompletedAt);
+  assert.equal((await api("/api/digest?day=" + day, { token: assignee.token })).assigned.length, 0);
+  await api(taskPath, { method: "PUT", token: organizer.token, body: { ownerId: peer.user.id } });
+  const reassigned = await api("/api/messages/" + channel.id + "/decisions", { token: organizer.token });
+  assert.equal(reassigned.decisions[0].decisionOwnerId, peer.user.id);
+  assert.equal(reassigned.decisions[0].decisionCompletedAt, null);
+  await api("/api/channels/" + channel.id + "/members/" + peer.user.id, { method: "DELETE", token: organizer.token });
+  const after = await api("/api/messages/" + channel.id + "/decisions", { token: organizer.token });
+  assert.equal(after.decisions[0].decisionOwnerId, null);
+  await assert.rejects(api(taskPath, { method: "PUT", token: peer.token, body: { done: true } }), /404/);
+  await api(markedPath, { method: "PUT", token: organizer.token, body: { marked: false } });
+  const stored = await prisma.message.findUniqueOrThrow({ where: { id: first.id } });
+  assert.equal(stored.decisionDueOn, null);
+  assert.equal(stored.decisionOwnerId, null);
+  socket.close();
+});
 
-  // accepting the follow unlocks real presence for the follower
-  await api(`/api/users/${userA.id}/follow/accept`, { method: "POST", token: tokC });
-  const dir2 = await api("/api/auth/users", { token: tokA });
-  const cRow = dir2.users.find((u) => u.id === userC.id);
-  assert.ok(cRow, "accepted followers see private accounts");
-  assert.notEqual(cRow.status, null, "presence unmasks once the follow is accepted");
-
-  // profile-by-handle works, and blocks read as not-found both ways
-  const prof = await api(`/api/users/${userB.username}/profile`, { token: tokA });
-  assert.equal(prof.user.username, userB.username);
-  await api(`/api/users/${userB.id}/block`, { method: "PUT", token: tokA });
-  await assert.rejects(api(`/api/users/${userB.id}/profile`, { token: tokA }), /404/, "blocked profiles read as not-found");
-  assert.ok(userA.id && userB.id && userC.id);
+test("server moderators can review reports without joining a private group and resolve them once", async () => {
+  const admin = await signup("t_review_admin_" + stamp());
+  await prisma.user.update({ where: { id: admin.user.id }, data: { isAdmin: true } });
+  const author = await signup("t_review_author_" + stamp());
+  const firstReporter = await signup("t_review_a_" + stamp());
+  const secondReporter = await signup("t_review_b_" + stamp());
+  const { channel } = await api("/api/channels/group", {
+    method: "POST", token: author.token,
+    body: { name: "Reported group", memberIds: [firstReporter.user.id, secondReporter.user.id] },
+  });
+  const socket = await connect(author.token);
+  const form = new globalThis.FormData();
+  form.append("file", new globalThis.Blob(["Reported attachment fixture"], { type: "text/plain" }), "reported.txt");
+  const upload = await fetch(base + "/api/uploads", { method: "POST", headers: { Authorization: "Bearer " + author.token }, body: form });
+  assert.ok(upload.ok);
+  const { attachment } = await upload.json();
+  const message = await emitAck(socket, "send_message", {
+    channelId: channel.id, content: "Reported content", clientId: randomUUID(), attachment,
+  });
+  const reported = await Promise.all([firstReporter, secondReporter].map(({ token }) =>
+    api("/api/messages/" + message.id + "/report", { method: "POST", token, body: { reason: "Spam or scam" } })));
+  const [first, second] = reported.map(({ report }) => report);
+  await assert.rejects(api("/api/admin/reports", { token: author.token }), /403/);
+  await assert.rejects(api("/api/messages/" + channel.id, { token: admin.token }), /403/);
+  const list = await api("/api/admin/reports", { token: admin.token });
+  assert.ok(list.reports.some((report) => report.id === first.id && report.reason === "Spam or scam"));
+  const attachmentPath = base + "/api/admin/reports/" + first.id + "/attachment";
+  const denied = await fetch(attachmentPath, { headers: { Authorization: "Bearer " + firstReporter.token } });
+  assert.equal(denied.status, 403);
+  const download = await fetch(attachmentPath, { headers: { Authorization: "Bearer " + admin.token } });
+  assert.equal(download.status, 200);
+  assert.equal(await download.text(), "Reported attachment fixture");
+  assert.equal(download.headers.get("cache-control"), "private, no-store");
+  const resolvePath = "/api/admin/reports/" + first.id + "/resolve";
+  await assert.rejects(api(resolvePath, { method: "POST", token: author.token }), /403/);
+  const resolved = await api(resolvePath, { method: "POST", token: admin.token });
+  assert.equal(resolved.report.status, "RESOLVED");
+  assert.equal(resolved.report.reviewedById, admin.user.id);
+  const replay = await api(resolvePath, { method: "POST", token: admin.token });
+  assert.equal(replay.report.reviewedAt, resolved.report.reviewedAt);
+  assert.equal((await prisma.messageReport.findUniqueOrThrow({ where: { id: second.id } })).status, "RESOLVED");
+  assert.equal((await prisma.message.findUniqueOrThrow({ where: { id: message.id } })).isDeleted, true);
+  assert.equal((await fetch(attachmentPath, { headers: { Authorization: "Bearer " + admin.token } })).status, 404);
+  const kept = await emitAck(socket, "send_message", { channelId: channel.id, content: "Keep this", clientId: randomUUID() });
+  const { report: dismissedReport } = await api("/api/messages/" + kept.id + "/report", {
+    method: "POST", token: firstReporter.token, body: { reason: "False alarm" },
+  });
+  await api("/api/admin/reports/" + dismissedReport.id + "/dismiss", { method: "POST", token: admin.token });
+  await assert.rejects(api("/api/admin/reports/" + dismissedReport.id + "/resolve", { method: "POST", token: admin.token }), /409/);
+  assert.equal((await prisma.message.findUniqueOrThrow({ where: { id: kept.id } })).isDeleted, false);
+  socket.close();
 });

@@ -1,13 +1,16 @@
 import { Router } from "express";
+import { z } from "zod";
+import { Prisma } from "@prisma/client";
 import { prisma } from "../prisma.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { refreshFullyRead, grantHistoryReceipts } from "../receipts.js";
 import { deliverToChannel, getUserSocketIds } from "../fanout.js";
-import { removeUploadFile, resolveUploadUrl, ownsUpload } from "../uploads.js";
+import { resolveStoredUpload, ownsUpload } from "../uploads.js";
 import { pollInclude } from "../messageOps.js";
 import { viewerContext, maskPresence } from "../social.js";
 import {
   validate,
+  id,
   dmBody,
   groupBody,
   channelPatchBody,
@@ -28,20 +31,17 @@ const memberUserSelect = {
   lastSeen: true,
   avatarUrl: true,
   isPrivate: true,
-  statusEmoji: true,
-  statusText: true,
-  statusClearAt: true,
 };
 
 // `maskMap` (viewer-specific) carries presence-filtered copies of member
-// rows — a private peer with no accepted follow shows as offline here.
+// rows with hidden activity masked.
 // `isRequest` marks the DMs still sitting in MY message requests: accepted
-// only once I create, reply to, accept, or follow the other side.
+// only once I create, reply to, or accept the request.
 function channelDTO(c, meId, maskMap) {
   const others = c.members.filter((m) => m.userId !== meId);
   const mine = c.members.find((m) => m.userId === meId);
   const lastMessage = c.messages?.[0] ?? null;
-  const masked = (u) => (maskMap && u ? maskMap.get(u.id) ?? u : u);
+  const masked = (u) => (maskMap && u ? maskMap.users.get(u.id) ?? u : u);
   let displayName = c.name;
   if (!c.isGroup) {
     displayName = masked(others[0]?.user)?.username ?? c.name ?? "Direct message";
@@ -54,11 +54,13 @@ function channelDTO(c, meId, maskMap) {
     name: displayName,
     isGroup: c.isGroup,
     isRequest: !c.isGroup && !!mine && !mine.acceptedAt,
+    directBlocked: !c.isGroup && others.some((member) => maskMap?.hidden.has(member.userId)),
     onlyAdminsCanAdd: c.onlyAdminsCanAdd ?? false,
     muted: mine?.muted ?? false,
     archived: mine?.archived ?? false,
     imageUrl: c.imageUrl ?? null,
     mentions: 0, // unread "mentions you" count — filled in by the list route
+    latestSequence: c.lastMessageSequence ?? 0,
     pins: 0, // pinned-message count — filled in by the list route
     createdAt: c.createdAt,
     peer,
@@ -67,46 +69,56 @@ function channelDTO(c, meId, maskMap) {
   };
 }
 
-// Presence mask for a batch of member rows: ONE follower query per call,
+const readingMessageSelect = { id: true, sequence: true, isDeleted: true };
+
+function readingPoint(message) {
+  return message && !message.isDeleted ? { messageId: message.id, sequence: message.sequence } : null;
+}
+
+// Presence mask for a batch of member rows: one block query per call,
 // then channelDTO applies it per user id.
 async function maskMapFor(meId, userRows) {
   const ctx = await viewerContext(meId);
-  return new Map(maskPresence(userRows ?? [], ctx).map((u) => [u.id, u]));
+  return { users: new Map(maskPresence(userRows ?? [], ctx).map((u) => [u.id, u])), hidden: ctx.hidden };
 }
 
 async function myMembership(meId, channelId) {
   return prisma.channelMember.findUnique({ where: { userId_channelId: { userId: meId, channelId } } });
 }
 
-// GET /api/channels — my channels with last message + unread count.
-// Declined requests (hiddenAt) are gone from my side entirely.
-router.get("/", async (req, res) => {
-  const meId = req.user.id;
+async function loadInboxChannels(meId, idsToLoad) {
+  if (idsToLoad?.length === 0) return [];
   const memberships = await prisma.channelMember.findMany({
-    where: { userId: meId, hiddenAt: null },
+    where: { userId: meId, hiddenAt: null, ...(idsToLoad && { channelId: { in: idsToLoad } }) },
     include: {
+      readingMessage: { select: readingMessageSelect },
       channel: {
         include: {
           members: { include: { user: { select: memberUserSelect } } },
-          messages: { orderBy: { createdAt: "desc" }, take: 1, include: { sender: { select: { id: true, username: true, avatarUrl: true } }, reactions: { include: { user: { select: { id: true, username: true } } } }, attachment: true, poll: pollInclude } },
+          messages: { orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1, include: { sender: { select: { id: true, username: true, avatarUrl: true } }, reactions: { include: { user: { select: { id: true, username: true } } } }, attachment: true, poll: pollInclude } },
         },
       },
     },
   });
   const channels = memberships.map((m) => m.channel);
-  // unread counts — per-user receipts, so one member reading never
-  // clears another member's badge (the old isRead-flag bug).
-  // firstUnreadId = oldest still-unread message, so the client can offer
-  // "jump to first unread" when the conversation is opened.
-  // Batched into 2 queries total (was 2 per channel — an N+1).
-  const ids = channels.map((c) => c.id);
-  const notReadByMe = { channelId: { in: ids }, senderId: { not: meId }, receipts: { none: { userId: meId } } };
-  const [countRows, mentionRows, pinRows] = await Promise.all([
-    prisma.message.groupBy({
-      by: ["channelId"],
-      where: notReadByMe,
-      _count: { _all: true },
-    }),
+  const membershipByChannel = new Map(memberships.map((member) => [member.channelId, member]));
+  const ids = channels.map((channel) => channel.id);
+  if (ids.length === 0) return [];
+
+  // Count and anchor come from the same snapshot so a concurrent receipt
+  // cannot make the anchor disappear after the inbox has counted it.
+  const [unreadRows, mentionRows, pinRows] = await Promise.all([
+    prisma.$queryRaw`
+      SELECT DISTINCT ON (m."channelId") m."channelId", m."id" AS "firstUnreadId",
+        (COUNT(*) OVER (PARTITION BY m."channelId"))::integer AS "unread"
+      FROM "Message" m
+      WHERE m."channelId" IN (${Prisma.join(ids)}) AND m."senderId" <> ${meId}
+        AND NOT EXISTS (
+          SELECT 1 FROM "MessageReceipt" receipt
+          WHERE receipt."messageId" = m."id" AND receipt."userId" = ${meId}
+        )
+      ORDER BY m."channelId", m."sequence"
+    `,
     // unread messages that @mention me (deleted ones don't count)
     prisma.mention.findMany({
       where: {
@@ -122,49 +134,157 @@ router.get("/", async (req, res) => {
       _count: { _all: true },
     }),
   ]);
-  // One indexed LIMIT 1 per channel that actually has unread messages. The
-  // old version materialised every unread row just to keep the oldest one.
-  const oldestRows = await Promise.all(
-    countRows.map((r) =>
-      prisma.message.findFirst({
-        where: { ...notReadByMe, channelId: r.channelId },
-        orderBy: { createdAt: "asc" },
-        select: { id: true, channelId: true },
-      })
-    )
-  );
-  const unreadBy = new Map(countRows.map((r) => [r.channelId, r._count._all]));
+  const unreadBy = new Map(unreadRows.map((row) => [row.channelId, row]));
   const mentionBy = new Map();
-  for (const r of mentionRows) mentionBy.set(r.message.channelId, (mentionBy.get(r.message.channelId) ?? 0) + 1);
-  const pinsBy = new Map(pinRows.map((r) => [r.channelId, r._count._all]));
-  const firstBy = new Map();
-  for (const m of oldestRows) if (!firstBy.has(m.channelId)) firstBy.set(m.channelId, m.id);
-  // Presence mask for every member across my whole list — one follower
+  for (const { message } of mentionRows) {
+    if (message) mentionBy.set(message.channelId, (mentionBy.get(message.channelId) ?? 0) + 1);
+  }
+  const pinsBy = new Map(pinRows.map((row) => [row.channelId, row._count._all]));
+  // Presence mask for every member across my whole list — one block
   // query for all channels at once (never N+1 per channel).
   const maskMap = await maskMapFor(meId, channels.flatMap((c) => c.members.map((m) => m.user)));
-  const withUnread = channels.map((c) => {
-    const unread = unreadBy.get(c.id) ?? 0;
+  return channels.map((c) => {
+    const unread = unreadBy.get(c.id);
     return {
       ...channelDTO(c, meId, maskMap),
-      unread,
+      unread: unread?.unread ?? 0,
       mentions: mentionBy.get(c.id) ?? 0,
       pins: pinsBy.get(c.id) ?? 0,
-      firstUnreadId: unread > 0 ? firstBy.get(c.id) ?? null : null,
+      firstUnreadId: unread?.firstUnreadId ?? null,
+      readingPoint: readingPoint(membershipByChannel.get(c.id)?.readingMessage),
     };
   });
-  // sort by last message recency
-  withUnread.sort(
-    (a, b) => new Date(b.lastMessage?.createdAt ?? b.createdAt) - new Date(a.lastMessage?.createdAt ?? a.createdAt)
-  );
-  res.json({ channels: withUnread });
+}
+
+const inboxCursor = z.string().max(512).transform((encoded, context) => {
+  try {
+    return z.object({ at: z.iso.datetime(), id }).parse(JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")));
+  } catch {
+    context.addIssue({ code: "custom", message: "Invalid inbox cursor." });
+    return z.NEVER;
+  }
+});
+const inboxQuery = z.object({
+  limit: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(50)).optional(),
+  cursor: inboxCursor.optional(),
+  view: z.enum(["all", "dms", "groups", "archived"]).default("all"),
+  q: z.string().trim().max(120).optional(),
+  attention: z.literal("1").optional(),
+}).refine(({ limit, cursor, view, q }) => limit !== undefined || (!cursor && view === "all" && !q), "An inbox page size is required.");
+
+// Keep the original full-list contract for existing API callers. The app
+// supplies a limit and hydrates only memberships belonging to that page.
+router.get("/", validate({ query: inboxQuery }), async (req, res) => {
+  const meId = req.user.id;
+  const { limit, cursor, view, q, attention } = req.validatedQuery;
+  if (limit === undefined) {
+    const channels = await loadInboxChannels(meId);
+    channels.sort((a, b) =>
+      new Date(b.lastMessage?.createdAt ?? b.createdAt) - new Date(a.lastMessage?.createdAt ?? a.createdAt)
+    );
+    return res.json({ channels });
+  }
+
+  const filter = {
+    all: q ? Prisma.empty : Prisma.sql`AND NOT m."archived"`,
+    groups: Prisma.sql`AND c."isGroup" AND NOT m."archived"`,
+    dms: Prisma.sql`AND NOT c."isGroup" AND NOT m."archived"`,
+    archived: Prisma.sql`AND m."archived"`,
+  }[view];
+  const rows = await prisma.$queryRaw`
+    SELECT c."id", COALESCE(latest."createdAt", c."createdAt") AS activity
+    FROM "ChannelMember" m
+    JOIN "Channel" c ON c."id" = m."channelId"
+    LEFT JOIN LATERAL (
+      SELECT msg."createdAt" ${q ? Prisma.sql`, msg."content"` : Prisma.empty}
+      FROM "Message" msg WHERE msg."channelId" = c."id"
+      ORDER BY msg."createdAt" DESC, msg."id" DESC LIMIT 1
+    ) latest ON true
+    WHERE m."userId" = ${meId} AND m."hiddenAt" IS NULL
+      ${filter}
+      ${q ? Prisma.sql`AND (
+        strpos(lower(coalesce(c."name", '')), lower(${q})) > 0
+        OR strpos(lower(coalesce(latest."content", '')), lower(${q})) > 0
+        OR (NOT c."isGroup" AND EXISTS (
+          SELECT 1 FROM "ChannelMember" peer
+          JOIN "User" u ON u."id" = peer."userId"
+          WHERE peer."channelId" = c."id" AND peer."userId" <> ${meId}
+            AND strpos(lower(u."username"), lower(${q})) > 0
+        ))
+      )` : Prisma.empty}
+      ${cursor ? Prisma.sql`AND (COALESCE(latest."createdAt", c."createdAt"), c."id") < (${cursor.at}::timestamp, ${cursor.id})` : Prisma.empty}
+    ORDER BY activity DESC, c."id" DESC
+    LIMIT ${limit + 1}
+  `;
+  const page = rows.slice(0, limit);
+  const tail = page.at(-1);
+  const nextCursor = rows.length > limit
+    ? Buffer.from(JSON.stringify({ at: tail.activity.toISOString(), id: tail.id })).toString("base64url")
+    : null;
+  const attentionIds = [];
+  if (attention && !cursor && view === "all" && !q) {
+    const where = { userId: meId, hiddenAt: null, archived: false };
+    const select = { channelId: true };
+    const orderBy = [{ createdAt: "desc" }, { channelId: "desc" }];
+    const [requests, readingSpots] = await Promise.all([
+      prisma.channelMember.findMany({ where: { ...where, acceptedAt: null, channel: { isGroup: false } }, select, orderBy, take: 12 }),
+      prisma.channelMember.findMany({ where: { ...where, readingMessage: { isDeleted: false } }, select, orderBy, take: 12 }),
+    ]);
+    attentionIds.push(...new Set([...requests, ...readingSpots].map(({ channelId }) => channelId)));
+  }
+  const pageIds = page.map(({ id }) => id);
+  const channels = await loadInboxChannels(meId, [...new Set([...pageIds, ...attentionIds])]);
+  const byId = new Map(channels.map((channel) => [channel.id, channel]));
+  res.json({
+    channels: pageIds.map((id) => byId.get(id)).filter(Boolean),
+    attention: attentionIds.map((id) => byId.get(id)).filter(Boolean),
+    nextCursor,
+  });
+});
+
+router.get("/:channelId", validate({ params: channelParams }), async (req, res) => {
+  const [channel] = await loadInboxChannels(req.user.id, [req.params.channelId]);
+  if (!channel) return res.status(404).json({ error: "Conversation not found." });
+  res.json({ channel });
+});
+
+// The checkpoint lives on the viewer’s membership and is sent to their devices only.
+router.put("/:channelId/reading-point", validate({
+  params: channelParams,
+  body: z.object({ messageId: id.nullable() }),
+}), async (req, res) => {
+  const { channelId } = req.params;
+  const { messageId } = req.body;
+  const userId = req.user.id;
+  const membership = {
+    userId, channelId, hiddenAt: null,
+    OR: [{ acceptedAt: { not: null } }, { channel: { isGroup: true } }],
+  };
+  if (!(await prisma.channelMember.findFirst({ where: membership, select: { id: true } }))) {
+    return res.status(404).json({ error: "Conversation not found." });
+  }
+
+  const message = messageId ? await prisma.message.findFirst({
+    where: { id: messageId, channelId, isDeleted: false },
+    select: readingMessageSelect,
+  }) : null;
+  if (messageId && !message) return res.status(404).json({ error: "That message is unavailable." });
+
+  const updated = await prisma.channelMember.updateMany({
+    where: { ...membership, ...(messageId ? { channel: { messages: { some: { id: messageId, isDeleted: false } } } } : {}) },
+    data: { readingMessageId: messageId },
+  }).catch((error) => {
+    if (error.code === "P2003") return { count: 0 };
+    throw error;
+  });
+  if (updated.count !== 1) return res.status(404).json({ error: "The reading spot is unavailable." });
+
+  const point = readingPoint(message);
+  req.app.get("io")?.to("user:" + userId).emit("reading:updated", { channelId, readingPoint: point });
+  res.json({ readingPoint: point });
 });
 
 // POST /api/channels/dm — get-or-create 1:1 channel.
-// Instagram's DM rule, enforced right here: the CREATOR accepts the thread
-// immediately (their side is a normal inbox chat), while the PEER's side is
-// accepted only if they already follow the creator — otherwise the thread
-// lands in their Message requests. Messaging someone again re-opens the
-// conversation on the creator's side (undoing an old decline).
 router.post("/dm", validate({ body: dmBody }), async (req, res) => {
   const meId = req.user.id;
   const { userId } = req.body;
@@ -218,12 +338,6 @@ router.post("/dm", validate({ body: dmBody }), async (req, res) => {
     const maskMap = await maskMapFor(meId, fresh.members.map((m) => m.user));
     return res.json({ channel: { ...channelDTO(fresh, meId, maskMap), unread: 0 } });
   }
-  // the peer's side starts accepted only when THEY follow me already —
-  // anything else is a message request on their end
-  const peerEdge = await prisma.follow.findUnique({
-    where: { followerId_followingId: { followerId: userId, followingId: meId } },
-    select: { status: true },
-  });
   let created;
   try {
     created = await prisma.channel.create({
@@ -234,7 +348,7 @@ router.post("/dm", validate({ body: dmBody }), async (req, res) => {
         members: {
           create: [
             { userId: meId, acceptedAt: new Date() },
-            { userId, ...(peerEdge?.status === "accepted" ? { acceptedAt: new Date() } : {}) },
+            { userId },
           ],
         },
       },
@@ -255,6 +369,7 @@ router.post("/dm", validate({ body: dmBody }), async (req, res) => {
     }
   }
   const maskMap = await maskMapFor(meId, created.members.map((m) => m.user));
+  notifyNewChannel(req, created.id, created.members.map((member) => member.userId));
   res.status(201).json({ channel: { ...channelDTO(created, meId, maskMap), unread: 0 } });
 });
 
@@ -270,6 +385,9 @@ router.post("/group", validate({ body: groupBody }), async (req, res) => {
   const ids = requested.filter((id) => id === meId || found.has(id));
   if (ids.length < requested.length) {
     return res.status(400).json({ error: "One or more members don't exist." });
+  }
+  if (await hasBlockedInvite(meId, ids.filter((id) => id !== meId))) {
+    return res.status(403).json({ error: "One or more people can’t be added to this group." });
   }
   const created = await prisma.channel.create({
     data: {
@@ -289,6 +407,7 @@ router.post("/group", validate({ body: groupBody }), async (req, res) => {
     },
   });
   const maskMap = await maskMapFor(meId, created.members.map((m) => m.user));
+  notifyNewChannel(req, created.id, ids);
   res.status(201).json({ channel: { ...channelDTO(created, meId, maskMap), unread: 0 } });
 });
 
@@ -298,6 +417,25 @@ function getIo(req) {
   } catch {
     return null;
   }
+}
+
+function notifyNewChannel(req, channelId, userIds) {
+  const io = getIo(req);
+  if (!io) return;
+  for (const id of userIds) io.to(`user:${id}`).emit("channel:new", { channelId });
+}
+
+async function hasBlockedInvite(actorId, invitees) {
+  if (!invitees.length) return false;
+  return !!await prisma.userBlock.findFirst({
+    where: {
+      OR: [
+        { blockerId: actorId, blockedId: { in: invitees } },
+        { blockedId: actorId, blockerId: { in: invitees } },
+      ],
+    },
+    select: { id: true },
+  });
 }
 
 const fullInclude = {
@@ -383,7 +521,7 @@ router.patch("/:channelId", validate({ params: channelParams, body: channelPatch
       data.imageUrl = null;
     } else {
       // must be a file WE stored — never trust a raw path (same rule as avatars)
-      const filename = resolveUploadUrl(raw);
+      const filename = await resolveStoredUpload(raw);
       if (!filename) return res.status(400).json({ error: "Upload the image first." });
       // uploads also accept PDFs/text — a room image must actually render
       if (!/\.(png|jpe?g|gif|webp)$/i.test(filename)) {
@@ -435,12 +573,20 @@ router.post("/:channelId/members", validate({ params: channelParams, body: addMe
   const have = new Set(already.map((m) => m.userId));
   const fresh = ids.filter((id) => !have.has(id));
   if (fresh.length === 0) return res.status(409).json({ error: "Everyone is already in the group." });
-  await prisma.channelMember.createMany({ data: fresh.map((userId) => ({ userId, channelId, acceptedAt: new Date() })) });
+  if (await hasBlockedInvite(meId, fresh)) {
+    return res.status(403).json({ error: "One or more people can’t be added to this group." });
+  }
+  const added = (await prisma.channelMember.createManyAndReturn({
+    data: fresh.map((userId) => ({ userId, channelId, acceptedAt: new Date() })),
+    skipDuplicates: true,
+    select: { userId: true },
+  })).map((member) => member.userId);
+  if (!added.length) return res.status(409).json({ error: "Everyone is already in the group." });
   // newcomers get receipts for existing history (they weren't here — nothing
   // should show unread for them) without disturbing anyone's Seen state:
   // every old message keeps/gains full coverage, never loses it
   try {
-    await grantHistoryReceipts(channelId, fresh);
+    await grantHistoryReceipts(channelId, added);
   } catch (e) {
     console.error("joiner receipt backfill failed", e);
   }
@@ -448,8 +594,8 @@ router.post("/:channelId/members", validate({ params: channelParams, body: addMe
   const io = getIo(req);
   await deliverToChannel(io, channelId, "channel:updated", { channel });
   // nudge the added members so their lists refresh even mid-session
-  if (io) for (const id of fresh) io.to(`user:${id}`).emit("channel:new", { channelId });
-  res.status(201).json({ channel, added: fresh });
+  notifyNewChannel(req, channelId, added);
+  res.status(201).json({ channel, added });
 });
 
 // POST /api/channels/:channelId/accept — take a message request into my
@@ -470,7 +616,7 @@ router.post("/:channelId/accept", validate({ params: channelParams }), async (re
 // POST /api/channels/:channelId/decline — drop a request out of sight: it
 // leaves my sidebar, fan-out to me stops, and the sender only ever sees
 // "delivered" (never read). Restarting is their move — messaging me again
-// or following each other re-opens the thread.
+// restores the thread on that member’s side.
 router.post("/:channelId/decline", validate({ params: channelParams }), async (req, res) => {
   const meId = req.user.id;
   const { channelId } = req.params;
@@ -518,7 +664,16 @@ router.delete("/:channelId/members/:userId", validate({ params: channelMemberPar
       return res.status(400).json({ error: "Promote another admin before leaving." });
     }
   }
-  await prisma.channelMember.delete({ where: { id: target.id } });
+  const removed = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "Channel" WHERE "id" = ${channelId} FOR NO KEY UPDATE`;
+    const current = await tx.channelMember.deleteMany({ where: { id: target.id } });
+    if (current.count) await tx.message.updateMany({
+      where: { channelId, decisionOwnerId: userId },
+      data: { decisionOwnerId: null },
+    });
+    return current.count;
+  });
+  if (!removed) return res.status(404).json({ error: "Not a member." });
   const io = getIo(req);
   if (io) {
     io.to(`user:${userId}`).emit("channel:removed", { channelId });
@@ -542,44 +697,11 @@ router.delete("/:channelId/members/:userId", validate({ params: channelMemberPar
   res.json({ channel, removed: userId, left: userId === meId });
 });
 
-// DELETE /api/channels/:channelId — destroy a DM for BOTH participants.
-// (A one-sided DM is a broken artifact; groups use member-removal/leave.)
-router.delete("/:channelId", validate({ params: channelParams }), async (req, res) => {
-  const meId = req.user.id;
-  const { channelId } = req.params;
-  const channel = await prisma.channel.findUnique({
-    where: { id: channelId },
-    include: { members: { select: { userId: true, hiddenAt: true } } },
-  });
-  if (!channel) return res.status(404).json({ error: "Channel not found." });
-  if (channel.isGroup) return res.status(400).json({ error: "Groups can't be deleted — leave instead." });
-  const myRow = channel.members.find((m) => m.userId === meId);
-  // a declined request is no longer "my" conversation — can't destroy it
-  if (!myRow || myRow.hiddenAt) return res.status(403).json({ error: "Not a member." });
-  const memberIds = channel.members.map((m) => m.userId);
-  // collect stored files before the cascade wipes the rows
-  const msgs = await prisma.message.findMany({
-    where: { channelId },
-    select: { attachment: { select: { url: true } } },
-  });
-  const files = msgs.map((m) => m.attachment?.url).filter(Boolean);
-  await prisma.message.updateMany({ where: { channelId }, data: { replyToId: null } });
-  // cascade removes messages, receipts, reactions, attachments, reports,
-  // and memberships
-  await prisma.channel.delete({ where: { id: channelId } });
-  for (const url of files) removeUploadFile(url);
-  // tell both sides live — members are gone, so hit personal rooms directly
-  const io = getIo(req);
-  if (io) {
-    for (const uid of memberIds) {
-      for (const sid of getUserSocketIds(uid)) io.to(sid).emit("channel:removed", { channelId });
-    }
-    // and evict everyone from the dead room (no live event should ever be
-    // emitted for a deleted channel again)
-    io.in(channelId).socketsLeave(channelId);
-  }
-  res.json({ ok: true });
-});
+// Older clients may still offer whole-conversation deletion. Retire that
+// operation so either participant can archive without destroying shared history.
+router.delete("/:channelId", validate({ params: channelParams }), (_req, res) =>
+  res.status(410).json({ error: "Conversation deletion is no longer available. Archive or leave the conversation." })
+);
 
 // POST /api/channels/:channelId/admins — promote a member { userId } (admins only)
 router.post("/:channelId/admins", validate({ params: channelParams, body: adminBody }), async (req, res) => {
@@ -675,7 +797,11 @@ router.post("/:channelId/reports/:reportId/dismiss", validate({ params: channelR
     where: { id: reportId, message: { channelId } },
   });
   if (!report) return res.status(404).json({ error: "Report not found." });
-  const updated = await prisma.messageReport.update({ where: { id: report.id }, data: { status: "DISMISSED" } });
+  await prisma.messageReport.updateMany({
+    where: { id: report.id, status: "OPEN" },
+    data: { status: "DISMISSED", reviewedAt: new Date(), reviewedById: meId },
+  });
+  const updated = await prisma.messageReport.findUnique({ where: { id: report.id } });
   res.json({ report: updated });
 });
 

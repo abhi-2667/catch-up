@@ -29,6 +29,28 @@ export function vapidPublicKey() {
   return VAPID_PUBLIC || null;
 }
 
+export async function sendFollowUpReminder(ownerId, noteId) {
+  if (!configured) return;
+  const subscriptions = await prisma.pushSubscription.findMany({ where: { userId: ownerId } });
+  const outcomes = await Promise.allSettled(subscriptions.map(async ({ endpoint, p256dh, auth }) => {
+    try {
+      await webpush.sendNotification({ endpoint, keys: { p256dh, auth } }, JSON.stringify({
+        title: "Catch Up reminder",
+        body: "A private follow-up is ready to review.",
+        followUpId: noteId,
+        tag: "follow-up:" + noteId,
+      }), { TTL: 3600, timeout: 10_000 });
+    } catch (error) {
+      if (error.statusCode === 404 || error.statusCode === 410) {
+        await removeSubscription(ownerId, endpoint);
+      } else if (!error.statusCode || error.statusCode >= 500 || [401, 403, 408, 425, 429].includes(error.statusCode)) {
+        throw error;
+      }
+    }
+  }));
+  if (outcomes.some(({ status }) => status === "rejected")) throw new Error("Reminder push will be retried.");
+}
+
 // One row per browser endpoint (re-subscribing overwrites the keys).
 export async function saveSubscription(userId, subscription) {
   const { endpoint, keys } = subscription ?? {};

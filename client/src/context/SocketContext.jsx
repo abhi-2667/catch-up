@@ -9,6 +9,7 @@ export function SocketProvider({ children }) {
   const { user } = useAuth();
   const userId = user?.id;
   const [socket, setSocket] = useState(null);
+  const [socketOwnerId, setSocketOwnerId] = useState(null);
   const [connected, setConnected] = useState(false);
 
   useEffect(() => {
@@ -37,6 +38,7 @@ export function SocketProvider({ children }) {
     s.on("disconnect", onDisconnect);
     s.on("connect_error", onConnectError);
     setSocket(s);
+    setSocketOwnerId(userId);
     return () => {
       s.off("connect", onConnect);
       s.off("disconnect", onDisconnect);
@@ -45,7 +47,10 @@ export function SocketProvider({ children }) {
     };
   }, [userId]);
 
-  const value = useMemo(() => ({ socket, connected }), [socket, connected]);
+  const value = useMemo(() => ({
+    socket: socketOwnerId === userId ? socket : null,
+    connected: socketOwnerId === userId && connected,
+  }), [socket, connected, socketOwnerId, userId]);
   return <SocketContext.Provider value={value}>{children}</SocketContext.Provider>;
 }
 
