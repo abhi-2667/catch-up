@@ -172,7 +172,7 @@ test("only exact handles resolve and shared links survive registration", async (
     await expect(page).toHaveURL(link);
     await profile.getByRole("button", { name: "Close", exact: true }).click();
     await expect(page).toHaveURL(`${baseURL}/`);
-    await expect(page.locator(".inbox-feature-art")).toHaveJSProperty("naturalWidth", 1000);
+    await expect(page.getByRole("main", { name: "Your inbox" }).getByRole("button", { name: "Find by @username", exact: true })).toBeVisible();
 
     const dialog = await findPeople(page);
     const input = dialog.getByRole("textbox", { name: "Find people" });
@@ -220,7 +220,7 @@ test("group selection survives multiple searches and authorized members receive 
     const groupOverview = page.getByRole("complementary", { name: "Group overview" });
     await expect(groupOverview.getByText("@" + b.username)).toBeVisible();
     await expect(page.getByPlaceholder("Message Weekend planning")).toBeVisible();
-    await peer.getByRole("button", { name: /^Weekend planning/ }).click();
+    await peer.getByRole("region", { name: "Recent conversations" }).getByRole("button", { name: /^Weekend planning/ }).click();
 
     await page.getByRole("button", { name: "Toggle conversation info" }).click();
     await page.getByRole("button", { name: "Add by @username" }).click();
