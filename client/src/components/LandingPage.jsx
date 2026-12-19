@@ -3,20 +3,35 @@ import { Link } from "react-router-dom";
 import {
   ArrowDown,
   ArrowRight,
+  ArrowUpRight,
   AtSign,
   BarChart3,
   BookOpenCheck,
+  Check,
+  CheckCheck,
+  ChevronDown,
+  ChevronRight,
+  ChevronsUpDown,
   Command,
+  Crown,
   Flag,
+  Images,
   LayoutPanelTop,
   LockKeyhole,
   Moon,
   NotebookPen,
   Palette,
+  PanelRight,
+  Paperclip,
+  Pencil,
   Search,
+  Send,
+  Settings2,
   ShieldCheck,
   Sun,
+  UserPlus,
   WifiOff,
+  X,
 } from "lucide-react";
 import Brand from "./Brand.jsx";
 import { isDark, setTheme } from "../lib/theme.js";
@@ -101,22 +116,10 @@ const workspaceViews = [
 ];
 
 function WorkspacePreview() {
-  const image = useRef(null);
   const [index, setIndex] = useState(0);
-  const [status, setStatus] = useState("loading");
-  const [attempt, setAttempt] = useState(0);
   const view = workspaceViews[index];
-  const source = attempt ? `/previews/workspace.jpg?retry=${attempt}` : "/previews/workspace.jpg";
-
-  useEffect(() => {
-    const preview = image.current;
-    if (preview.complete) setStatus(preview.naturalWidth ? "ready" : "error");
-  }, [source]);
-
-  function retry() {
-    setStatus("loading");
-    setAttempt((previous) => previous + 1);
-  }
+  const focusReading = view.id === "reading";
+  const focusDecisions = view.id === "decisions";
 
   return (
     <figure className="landing-workspace" aria-label="Inside Catch Up">
@@ -132,7 +135,6 @@ function WorkspacePreview() {
                 key={item.id}
                 type="button"
                 aria-pressed={index === position}
-                disabled={status !== "ready"}
                 onClick={() => setIndex(position)}
               >
                 <Icon size={14} aria-hidden="true" />
@@ -142,50 +144,221 @@ function WorkspacePreview() {
           })}
         </div>
       </div>
-      <div className="landing-workspace-stage" data-view={view.id} data-state={status} aria-busy={status === "loading"}>
-        <div className="landing-workspace-image">
-          <img
-            key={source}
-            ref={image}
-            src={source}
-            width={1300}
-            height={650}
-            fetchPriority="high"
-            onLoad={() => setStatus("ready")}
-            onError={() => setStatus("error")}
-            aria-hidden={status !== "ready"}
-            alt="The Catch Up workspace showing a saved reading spot inside a conversation and the group’s latest decision in the sidebar."
-          />
-          {view.id !== "overview" && <span key={view.id} className="landing-workspace-focus" aria-hidden="true" />}
+
+      <div
+        className="landing-mock"
+        data-view={view.id}
+        role="img"
+        aria-label="Live preview of the Catch Up workspace showing the inbox, a saved reading spot inside Portfolio review, and the latest group decision in the sidebar."
+      >
+        {/* Left sidebar — matches current Sidebar.jsx */}
+        <div className="landing-mock-sidebar" aria-hidden="true">
+          <div className="landing-mock-brandbar">
+            <span className="landing-mock-brand"><Brand /></span>
+            <span className="landing-mock-newchat">
+              <Pencil size={10} />
+              New chat
+            </span>
+          </div>
+
+          <div className="landing-mock-search">
+            <Search size={11} className="shrink-0 text-muted" />
+            <span className="flex-1 truncate">Search chats</span>
+            <span className="landing-mock-filter">
+              All <ChevronDown size={9} />
+            </span>
+          </div>
+
+          <div className="landing-mock-list">
+            <div className="landing-mock-row is-active">
+              <span className="landing-mock-marker" />
+              <span className="landing-mock-avatar tone-lilac">P</span>
+              <span className="min-w-0 flex-1">
+                <span className="flex items-baseline justify-between gap-1">
+                  <span className="truncate font-semibold text-ink">Portfolio review</span>
+                  <span className="shrink-0 text-[9px] text-muted">2m</span>
+                </span>
+                <span className="mt-0.5 flex items-center gap-1 truncate text-[10px] text-muted">
+                  <CheckCheck size={10} className="shrink-0 text-accent-text" />
+                  <span className="truncate">I’ll share the updated slides</span>
+                </span>
+              </span>
+            </div>
+
+            <div className="landing-mock-row">
+              <span className="landing-mock-avatar tone-teal">
+                M
+                <span className="landing-mock-online" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="flex items-baseline justify-between gap-1">
+                  <span className="truncate font-semibold text-ink">@maya.lee</span>
+                  <span className="shrink-0 text-[9px] text-muted">18m</span>
+                </span>
+                <span className="mt-0.5 flex items-center justify-between gap-1 text-[10px] text-muted">
+                  <span className="truncate">Looks super clean now!</span>
+                  <span className="landing-mock-badge">1</span>
+                </span>
+              </span>
+            </div>
+
+            <div className="landing-mock-row">
+              <span className="landing-mock-avatar tone-clay">W</span>
+              <span className="min-w-0 flex-1">
+                <span className="flex items-baseline justify-between gap-1">
+                  <span className="truncate font-medium text-ink">Weekend trip</span>
+                  <span className="shrink-0 text-[9px] text-muted">1h</span>
+                </span>
+                <span className="mt-0.5 block truncate text-[10px] text-muted">
+                  jules.park: Train leaves at 8
+                </span>
+              </span>
+            </div>
+          </div>
+
+          <div className="landing-mock-footer">
+            <span className="landing-mock-avatar sm tone-blue">S</span>
+            <span className="min-w-0 flex-1 truncate text-[10.5px] font-medium text-ink">@sam.lee</span>
+            <ChevronsUpDown size={11} className="shrink-0 text-muted" />
+          </div>
         </div>
-        <div className="landing-workspace-skeleton" aria-hidden="true">
-          <div className="landing-skeleton-nav">
-            <span /><span /><span /><span /><span />
+
+        {/* Center conversation — matches current ChatView.jsx */}
+        <div className="landing-mock-main" aria-hidden="true">
+          <div className="landing-mock-header">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="landing-mock-avatar sm tone-lilac">P</span>
+              <div className="min-w-0">
+                <div className="truncate text-[11.5px] font-semibold leading-tight text-ink">Portfolio review</div>
+                <div className="text-[9.5px] leading-tight text-muted">3 members</div>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <span className="landing-mock-followup-btn">
+                <NotebookPen size={10} />
+                <span>Follow-ups</span>
+              </span>
+              <span className="landing-mock-iconbtn"><Search size={11} /></span>
+              <span className="landing-mock-iconbtn"><PanelRight size={11} /></span>
+            </div>
           </div>
-          <div className="landing-skeleton-chat">
-            <span className="landing-skeleton-header" />
-            <span className="landing-skeleton-message" /><span className="landing-skeleton-message" />
-            <span className="landing-skeleton-message" /><span className="landing-skeleton-message" />
-            <span className="landing-skeleton-composer" />
+
+          <div className={"landing-mock-reading" + (focusReading ? " is-highlighted" : "")}>
+            <BookOpenCheck size={12} className="shrink-0 landing-mock-teal" />
+            <span className="min-w-0 flex-1">
+              <span className="block text-[10px] font-semibold leading-tight text-ink">Resume reading</span>
+              <span className="block text-[9px] leading-tight text-muted">2 messages after</span>
+            </span>
+            <ArrowUpRight size={11} className="shrink-0 landing-mock-teal" />
+            <X size={10} className="shrink-0 text-muted" />
           </div>
-          <div className="landing-skeleton-context">
-            <span /><span /><span /><span />
+
+          <div className="landing-mock-thread">
+            <div className="landing-mock-day">Today</div>
+
+            <div className={"landing-mock-msg mine" + (focusReading ? " is-highlighted" : "")}>
+              <p>Can we lock the portfolio review for Thursday?</p>
+              <div className="landing-mock-chip reading">
+                <BookOpenCheck size={9} />
+                Your reading spot
+              </div>
+              <div className="landing-mock-meta">11:15 AM <Check size={9} /></div>
+            </div>
+
+            <div className="landing-mock-divider"><span>New messages</span></div>
+
+            <div className={"landing-mock-msg theirs" + (focusDecisions ? " is-highlighted" : "")}>
+              <span className="landing-mock-sender">jules.park</span>
+              <p>Thursday at 2 PM works. Let’s use the revised layout.</p>
+              <div className="landing-mock-chip decision">
+                <Flag size={9} />
+                Group decision
+              </div>
+              <div className="landing-mock-meta">11:16 AM</div>
+            </div>
+
+            <div className="landing-mock-msg mine">
+              <p>I’ll share the updated slides and send the draft tonight.</p>
+              <div className="landing-mock-meta">11:17 AM <CheckCheck size={9} /></div>
+            </div>
+          </div>
+
+          <div className="landing-mock-composer">
+            <Paperclip size={11} className="shrink-0 text-muted" />
+            <span className="min-w-0 flex-1 truncate">Message everyone in Portfolio review</span>
+            <span className="landing-mock-send"><Send size={10} /></span>
+          </div>
+        </div>
+
+        {/* Right context panel — matches current ChatView.jsx Group overview */}
+        <div className="landing-mock-context" aria-hidden="true">
+          <div className="landing-mock-context-head">
+            <span>Group overview</span>
+            <Settings2 size={11} className="text-muted" />
+          </div>
+
+          <div className="landing-mock-context-body">
+            <div className="flex items-center gap-2">
+              <span className="landing-mock-avatar sm tone-lilac">P</span>
+              <div className="min-w-0">
+                <div className="truncate text-[10.5px] font-semibold text-ink">Portfolio review</div>
+                <div className="text-[9px] text-muted">3 members</div>
+              </div>
+            </div>
+
+            <div className="landing-mock-rail-sec">
+              <div className="landing-mock-rail-label">Shared context</div>
+              <div className="landing-mock-rail-link">
+                <Flag size={10} className="text-accent-text" />
+                <span className="flex-1">Group decisions</span>
+                <ChevronRight size={10} className="text-muted" />
+              </div>
+
+              <div className={"landing-mock-decision" + (focusDecisions ? " is-highlighted" : "")}>
+                <span className="block text-[9px] font-medium text-muted">Latest decision</span>
+                <span className="mt-0.5 block text-[10px] leading-snug text-ink">
+                  Thursday at 2 PM works. Let’s use the revised layout.
+                </span>
+                <span className="mt-1 block text-[8.5px] text-muted">Owner: @jules.park · Due Thu</span>
+              </div>
+
+              <div className="landing-mock-rail-link">
+                <Images size={10} className="text-accent-text" />
+                <span className="flex-1">Shared files</span>
+                <ChevronRight size={10} className="text-muted" />
+              </div>
+            </div>
+
+            <div className="landing-mock-rail-sec">
+              <div className="flex items-center justify-between gap-1">
+                <span className="landing-mock-rail-label">Members</span>
+                <span className="inline-flex items-center gap-0.5 text-[9px] font-semibold text-accent-text">
+                  <UserPlus size={9} /> Invite
+                </span>
+              </div>
+              <div className="landing-mock-member">
+                <span className="landing-mock-avatar xs tone-teal">J</span>
+                <span className="flex-1 truncate">@jules.park</span>
+              </div>
+              <div className="landing-mock-member">
+                <span className="landing-mock-avatar xs tone-clay">M</span>
+                <span className="flex-1 truncate">@maya.lee</span>
+              </div>
+              <div className="landing-mock-member">
+                <span className="landing-mock-avatar xs tone-blue">S</span>
+                <span className="flex-1 truncate">You</span>
+                <Crown size={9} className="shrink-0 text-muted" />
+              </div>
+            </div>
           </div>
         </div>
       </div>
+
       <figcaption>
-        {status === "error" ? (
-          <div className="landing-workspace-error">
-            <span role="status">The workspace preview couldn’t load.</span>
-            <button type="button" onClick={retry}>Retry preview</button>
-          </div>
-        ) : (
-          <div className="landing-workspace-caption-row">
-            <span className="landing-caption-dot" data-view={view.id} aria-hidden="true" />
-            <span key={view.id} className="landing-workspace-caption" aria-live="polite">{view.caption}</span>
-            {status === "loading" && <span role="status" className="sr-only">Loading workspace preview…</span>}
-          </div>
-        )}
+        <div className="landing-workspace-caption-row">
+          <span className="landing-caption-dot" data-view={view.id} aria-hidden="true" />
+          <span key={view.id} className="landing-workspace-caption" aria-live="polite">{view.caption}</span>
+        </div>
       </figcaption>
     </figure>
   );
