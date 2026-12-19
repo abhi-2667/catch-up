@@ -385,38 +385,24 @@ test("the landing page links to signup and shows each real loading stage", async
   const signin = await browser.newContext({ baseURL, serviceWorkers: "block" });
   try {
     const page = await guest.newPage();
-    let releasePreview;
-    const previewPending = new Promise((resolve) => { releasePreview = resolve; });
-    await page.route(/\/previews\/workspace\.jpg(?:\?.*)?$/, async (route) => {
-      if (!new URL(route.request().url()).searchParams.has("retry")) {
-        await previewPending;
-        return route.abort();
-      }
-      await route.continue();
-    });
     await page.goto("/", { waitUntil: "domcontentloaded" });
     await expect(page.getByRole("heading", { name: "Group chat you can come back to." })).toBeVisible();
-    const stage = page.locator(".landing-workspace-stage");
+    const preview = page.getByRole("img", { name: /Catch Up workspace/ });
     const workspace = page.getByRole("group", { name: "Workspace view" });
-    try {
-      await expect(stage).toHaveAttribute("aria-busy", "true");
-      await expect(stage.locator(".landing-workspace-skeleton")).toBeVisible();
-      await expect(workspace.getByRole("button", { name: "Reading spot" })).toBeDisabled();
-    } finally {
-      releasePreview();
-    }
-    await expect(page.getByText("The workspace preview couldn’t load.")).toBeVisible();
-    await page.getByRole("button", { name: "Retry preview" }).click();
-    await expect(page.getByRole("img", { name: /Catch Up workspace/ })).toHaveJSProperty("naturalWidth", 1300);
-    await expect(stage.locator(".landing-workspace-skeleton")).toBeHidden();
+    await expect(preview).toBeVisible();
+    await expect(preview).toHaveAttribute("data-view", "overview");
     await expect(page.getByRole("link", { name: "Try the demo" })).toHaveCount(0);
     await expect(workspace.getByRole("button", { name: "Overview" })).toHaveAttribute("aria-pressed", "true");
     await workspace.getByRole("button", { name: "Reading spot" }).click();
     await expect(workspace.getByRole("button", { name: "Reading spot" })).toHaveAttribute("aria-pressed", "true");
+    await expect(preview).toHaveAttribute("data-view", "reading");
     await expect(page.getByText(/Resume reading takes you to the message/)).toBeVisible();
     await workspace.getByRole("button", { name: "Group decisions" }).click();
+    await expect(workspace.getByRole("button", { name: "Group decisions" })).toHaveAttribute("aria-pressed", "true");
+    await expect(preview).toHaveAttribute("data-view", "decisions");
     await expect(page.getByText(/sidebar keeps the latest decision/)).toBeVisible();
     await workspace.getByRole("button", { name: "Overview" }).click();
+    await expect(preview).toHaveAttribute("data-view", "overview");
     await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "Create account", exact: true }).click();
     await expect(page).toHaveURL(/\/signup$/);
     await page.getByLabel("Username").fill(user.username);

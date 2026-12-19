@@ -52,7 +52,21 @@ test("verification and password reset links are single-use and reset revokes old
     await expect(page.getByRole("status")).toContainText("If this address has a verified account");
     const reset = await linkFor("reset");
     await page.goto(reset);
-    await page.getByLabel("New password", { exact: true }).fill(newPassword);
+    const newPasswordInput = page.getByLabel("New password", { exact: true });
+    const confirmPasswordInput = page.getByLabel("Confirm new password", { exact: true });
+    await newPasswordInput.fill(newPassword);
+    await confirmPasswordInput.fill("mismatch-" + newPassword);
+    await page.getByRole("button", { name: "Show new password" }).click();
+    await expect(newPasswordInput).toHaveAttribute("type", "text");
+    await page.getByRole("button", { name: "Hide new password" }).click();
+    await expect(newPasswordInput).toHaveAttribute("type", "password");
+    await page.getByRole("button", { name: "Show confirm password" }).click();
+    await expect(confirmPasswordInput).toHaveAttribute("type", "text");
+    await page.getByRole("button", { name: "Hide confirm password" }).click();
+    await expect(confirmPasswordInput).toHaveAttribute("type", "password");
+    await page.getByRole("button", { name: "Save new password" }).click();
+    await expect(page.getByRole("alert")).toContainText("Passwords do not match.");
+    await confirmPasswordInput.fill(newPassword);
     await page.getByRole("button", { name: "Save new password" }).click();
     await expect(page.getByRole("status")).toContainText("Password updated.");
     expect((await account.request.get("/api/auth/me")).status()).toBe(401);
@@ -60,7 +74,8 @@ test("verification and password reset links are single-use and reset revokes old
     await expect(await account.request.post("/api/auth/login", { headers, data: { email, password: newPassword } })).toBeOK();
     await page.goto("/signin");
     await page.goto(reset);
-    await page.getByLabel("New password", { exact: true }).fill(newPassword);
+    await newPasswordInput.fill(newPassword);
+    await confirmPasswordInput.fill(newPassword);
     await page.getByRole("button", { name: "Save new password" }).click();
     await expect(page.getByRole("alert")).toContainText("invalid or expired");
   } finally {
