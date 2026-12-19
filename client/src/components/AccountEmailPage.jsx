@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { Check, Mail } from "lucide-react";
+import { Check, Eye, EyeOff, Mail } from "lucide-react";
 import { api } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import AccountLayout from "./AccountLayout.jsx";
@@ -14,6 +14,9 @@ export default function AccountEmailPage() {
   const confirming = pathname === "/reset-password" || (verification && !!token);
   const [email, setEmail] = useState(state?.email ?? "");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState(false);
@@ -31,12 +34,22 @@ export default function AccountEmailPage() {
   async function submit(event) {
     event.preventDefault();
     if (pending) return;
+    if (confirming && !verification && password !== confirmPassword) {
+      setError("Passwords do not match.");
+      return;
+    }
     setPending(true);
     setError("");
     try {
       if (confirming) {
         if (verification) await api.verifyEmail(token);
-        else await api.resetPassword(token, password);
+        else {
+          await api.resetPassword(token, password);
+          setPassword("");
+          setConfirmPassword("");
+          setShowPassword(false);
+          setShowConfirmPassword(false);
+        }
         window.history.replaceState(window.history.state, "", pathname);
         void refreshUser();
       } else {
@@ -72,11 +85,45 @@ export default function AccountEmailPage() {
               <input className="auth-input" type="email" autoComplete="email" required value={email}
                 onChange={(event) => setEmail(event.target.value)} disabled={pending} />
             </label>}
-            {confirming && !verification && token && <label className="grid gap-2">
-              <span className="auth-label">New password</span>
-              <input className="auth-input" type="password" autoComplete="new-password" minLength={15} maxLength={72}
-                required value={password} onChange={(event) => setPassword(event.target.value)} disabled={pending} />
-            </label>}
+            {confirming && !verification && token && <>
+              <div>
+                <label htmlFor="reset-password" className="auth-label">New password</label>
+                <div className="auth-password">
+                  <input id="reset-password" className="auth-input" type={showPassword ? "text" : "password"}
+                    autoComplete="new-password" minLength={15} maxLength={72} required value={password}
+                    onChange={(event) => {
+                      setPassword(event.target.value);
+                      if (error === "Passwords do not match.") setError("");
+                    }} disabled={pending} />
+                  <button type="button" disabled={pending}
+                    aria-label={showPassword ? "Hide new password" : "Show new password"}
+                    aria-controls="reset-password" onClick={() => setShowPassword((shown) => !shown)}
+                    className="icon-btn h-8 w-8">
+                    {showPassword ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label htmlFor="reset-password-confirm" className="auth-label">Confirm new password</label>
+                <div className="auth-password">
+                  <input id="reset-password-confirm" className="auth-input"
+                    type={showConfirmPassword ? "text" : "password"} autoComplete="new-password"
+                    minLength={15} maxLength={72} required value={confirmPassword}
+                    aria-invalid={confirmPassword.length > 0 && password !== confirmPassword ? true : undefined}
+                    onChange={(event) => {
+                      setConfirmPassword(event.target.value);
+                      if (error === "Passwords do not match.") setError("");
+                    }} disabled={pending} />
+                  <button type="button" disabled={pending}
+                    aria-label={showConfirmPassword ? "Hide confirm password" : "Show confirm password"}
+                    aria-controls="reset-password-confirm"
+                    onClick={() => setShowConfirmPassword((shown) => !shown)}
+                    className="icon-btn h-8 w-8">
+                    {showConfirmPassword ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
+                  </button>
+                </div>
+              </div>
+            </>}
             {confirming && !token && <p role="alert" className="auth-error">Open the link in your email or request a new one.</p>}
             {error && <p role="alert" className="auth-error">{error}</p>}
             {(!confirming || token) && <button type="submit" className="btn-primary auth-submit" disabled={pending}>
