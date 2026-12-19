@@ -226,7 +226,7 @@ export default function InboxHome({ user, channels, loaded, error, onRetry, onOp
                 detail={item.count ? `${item.count} ${item.count === 1 ? "message" : "messages"} since your reading spot` : "Saved reading spot"} onClick={() => onJump(item.channelId, item.messageId)} />)}
             </ContextCard>
             <ContextCard title="Recent group decisions" items={data?.recentDecisions} empty="Decisions marked in your groups appear here." unavailable={unavailable}>
-              {data?.recentDecisions?.map((item) => <OverviewRow key={item.id} title={decisionTitle(item)} leading={<RowIcon icon={Flag} tone="blue" />}
+              {data?.recentDecisions?.map((item) => <OverviewRow key={item.id} title={item.decisionOutcome || decisionTitle(item)} leading={<RowIcon icon={Flag} tone="blue" />}
                 detail={[item.channel?.name, listStamp(item.decisionAt)].filter(Boolean).join(" · ")} onClick={() => onJump(item.channelId, item.id)} />)}
             </ContextCard>
             <button type="button" onClick={copyMyProfile} aria-label="Share your profile" className="inbox-overview-action overview-card">

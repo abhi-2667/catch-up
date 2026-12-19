@@ -52,6 +52,8 @@ export default function MessageList({
   onTogglePin,
   onMarkDecision,
   onUpdateDecision,
+  onOpenDecision,
+  groupMembers,
   onReport,
   onFollowUp,
   readingMessageId,
@@ -299,6 +301,8 @@ export default function MessageList({
                   onTogglePin={onTogglePin}
                   onMarkDecision={onMarkDecision}
                   onUpdateDecision={onUpdateDecision}
+                  onOpenDecision={onOpenDecision}
+                  groupMembers={groupMembers}
                   onReport={onReport}
                   onFollowUp={onFollowUp}
                   isReadingPoint={m.id === readingMessageId}

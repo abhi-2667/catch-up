@@ -889,6 +889,23 @@ textarea {
   color: rgb(var(--on-accent));
 }
 
+.decision-message {
+  --on-accent: var(--ink);
+  width: min(100%, 420px);
+  background: rgb(var(--panel));
+  border-color: rgb(var(--line));
+  color: rgb(var(--ink));
+}
+.decision-message .md-bubble { font-weight: 550; }
+.decision-message .btn-primary { --on-accent: 240 245 253; }
+.dark .decision-message .btn-primary { --on-accent: 17 19 33; }
+.decision-assignment-tag {
+  border-radius: 999px;
+  padding: .25rem .625rem;
+  background: rgb(var(--accent-surface));
+  color: rgb(var(--accent-text));
+}
+
 .message-bubble--mine a {
   color: rgb(var(--on-accent) / 0.95);
 }

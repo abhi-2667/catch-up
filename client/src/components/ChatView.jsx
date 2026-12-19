@@ -37,6 +37,7 @@ import MessageList, { ReadFooter } from "./MessageList.jsx";
 import ChannelAvatar, { groupHue } from "./ChannelAvatar.jsx";
 import MessageInput from "./MessageInput.jsx";
 import GroupDecisions, { decisionDetails, decisionTitle, useGroupDecisions } from "./GroupDecisions.jsx";
+import GroupLeadContact from "./GroupLeadContact.jsx";
 import { lastSeenText, timeAgo } from "./MessageBubble.jsx";
 import Avatar from "./Avatar.jsx";
 import { api } from "../api.js";
@@ -60,11 +61,13 @@ function FollowUpContextBar({ note, onBack, onDismiss, onUpdate }) {
   const dateLabel = note.completedAt ? "Completed" : note.dueOn === localDay() ? "Due today" : note.dueOn ? "Due " + formatDueDate(note.dueOn) : note.remindAt ? formatReminder(note.remindAt) : "Private follow-up";
   return (
     <div className="relative flex shrink-0 flex-wrap items-center gap-2 border-b border-warn/25 bg-warn/10 px-3 py-2 sm:px-5" aria-label="Private follow-up context">
-      <button type="button" className="btn-quiet min-h-8 px-2" onClick={onBack}><ArrowLeft size={15} aria-hidden="true" /> Follow-ups</button>
+      <button type="button" className="btn-quiet min-h-8 px-2 md:hidden" onClick={onBack}><ArrowLeft size={15} aria-hidden="true" /> Follow-ups</button>
       <Bell size={16} className="shrink-0 text-warn" aria-hidden="true" />
       <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-medium text-ink">{note.body}</p>
-        <p className="truncate text-xs text-muted">{dateLabel}</p>
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <p className="min-w-0 truncate text-sm font-medium text-ink"><span className="text-warn">Private follow-up:</span> {note.body}</p>
+          <p className="shrink-0 text-xs text-muted">{dateLabel}</p>
+        </div>
       </div>
       {!note.completedAt && <div className="relative">
         <button type="button" disabled={busy} className="btn-ghost min-h-8 px-2.5 text-xs" aria-expanded={snooze} onClick={() => setSnooze((open) => !open)}>Snooze</button>
@@ -115,6 +118,7 @@ export default function ChatView({
   onDiscard,
   onOpenImage,
   onOpenProfile,
+  onContactLead,
   onToggleMute,
   onToggleArchive,
   meIsAdmin = false,
@@ -136,6 +140,7 @@ export default function ChatView({
 }) {
   const [showInfo, setShowInfo] = useState(false);
   const [showDecisions, setShowDecisions] = useState(false);
+  const [leadContactGroupId, setLeadContactGroupId] = useState(null);
   const decisionSummary = useGroupDecisions(channel?.isGroup ? channel.id : null, socket);
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
@@ -148,6 +153,7 @@ export default function ChatView({
 
   const canManageGroup = !!(channel?.isGroup && channel.members?.some((m) => m.id === meId && m.role === "ADMIN"));
   const canModerateOthers = meIsAdmin || canManageGroup;
+  const hasOtherLead = channel?.isGroup && channel.members?.some((member) => member.role === "ADMIN" && member.id !== meId);
   const canPin = !channel?.isGroup || !!canModerateOthers;
   const [reports, setReports] = useState([]);
   const [reportsError, setReportsError] = useState("");
@@ -424,6 +430,8 @@ export default function ChatView({
             <button type="button" onClick={onBack} aria-label="Back to conversations" className="icon-btn -ml-1.5 md:hidden">
               <ArrowLeft size={19} aria-hidden="true" />
             </button>
+            {followUpContext && <button type="button" onClick={onBackToFollowUps} aria-label="Back to follow-ups"
+              className="btn-ghost hidden min-h-8 shrink-0 gap-1.5 px-2 text-xs md:inline-flex"><ArrowLeft size={14} aria-hidden="true" /> Follow-ups</button>}
             <button type="button" onClick={channel.isGroup ? () => setShowInfo(true) : showProfile}
               className="flex min-w-0 items-center gap-2.5 rounded-lg text-left sm:gap-3"
               aria-label={channel.isGroup ? "Open group details" : "View @" + channel.name + " profile"}>
@@ -438,7 +446,7 @@ export default function ChatView({
                   {typingUsers.length ? (
                     <span className="text-accent-text">{typingUsers.length <= 2 ? typingUsers.join(" and ") : typingUsers.length + " people"} typing…</span>
                   ) : (
-                    channel.isGroup ? subtitle : channel.isRequest ? "@" + (peer?.username ?? channel.name) : peerLastSeen
+                    channel.isGroup ? subtitle : channel.isRequest ? "Direct message · Request pending" : ["Direct message", peerLastSeen].filter(Boolean).join(" · ")
                   )}
                 </p>
               </div>
@@ -446,6 +454,10 @@ export default function ChatView({
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+            {hasOtherLead && <button type="button" onClick={() => setLeadContactGroupId(channel.id)} title="Contact group lead privately" aria-label="Contact group lead"
+              className="icon-btn sm:flex sm:w-auto sm:gap-2 sm:rounded-lg sm:border sm:border-line sm:px-2.5 sm:text-xs sm:font-semibold min-[1240px]:hidden">
+              <Crown size={16} aria-hidden="true" /><span className="hidden xl:inline">Contact lead</span>
+            </button>}
             {!channel.isRequest && (
               <button type="button" onClick={() => onFollowUp(channel.id)} title="Conversation follow-ups" aria-label="Conversation follow-ups"
                 className="icon-btn thread-follow-up sm:flex sm:w-auto sm:gap-2 sm:rounded-lg sm:border sm:px-3 sm:text-xs sm:font-semibold">
@@ -627,6 +639,8 @@ export default function ChatView({
             onMarkDecision={canManageGroup ? (messageId, marked) =>
               api.markDecision(messageId, marked).catch((error) => toast(error.message, "error")) : undefined}
             onUpdateDecision={channel.isGroup ? onUpdateDecision : undefined}
+            onOpenDecision={canManageGroup ? () => { decisionSummary.refresh(); setShowDecisions(true); } : undefined}
+            groupMembers={groupMembers}
             onTogglePin={onTogglePin}
             onReport={onReport}
             onFollowUp={channel.isRequest ? undefined : (messageId) => onFollowUp(channel.id, messageId)}
@@ -678,7 +692,7 @@ export default function ChatView({
             socket={socket}
             channelId={channel.id}
             meId={meId}
-            placeholder={channel.isGroup ? "Message " + channel.name : "Message @" + (peer?.username ?? channel.name)}
+            placeholder={channel.isGroup ? "Message everyone in " + channel.name : "Private message to @" + (peer?.username ?? channel.name)}
             members={groupMembers}
             onQueue={onQueue}
             offline={!connected}
@@ -705,6 +719,11 @@ export default function ChatView({
                   <p className="text-xs text-muted">{subtitle}</p>
                 </div>
               </div>
+              {hasOtherLead && <button type="button" className="thread-context-action mt-3 border border-line" aria-label="Contact group lead" onClick={() => setLeadContactGroupId(channel.id)}>
+                <Crown size={16} className="text-accent-text" aria-hidden="true" />
+                <span className="min-w-0 flex-1"><span className="block text-sm font-medium text-ink">Contact group lead</span><span className="block text-xs text-muted">Private conversation</span></span>
+                <ChevronRight size={14} aria-hidden="true" />
+              </button>}
               <section aria-label="Shared context" className="group-rail-section">
                 <h4 className="group-rail-label">Shared context</h4>
                 <button type="button" className="group-rail-link" onClick={() => { decisionSummary.refresh(); setShowDecisions(true); }}>
@@ -713,7 +732,7 @@ export default function ChatView({
                 {decisionSummary.items?.[0] && <button type="button" className="group-rail-decision"
                   onClick={() => onJumpToMessage?.(channel.id, decisionSummary.items[0].id)}>
                   <span className="block text-xs font-medium text-muted">Latest decision</span>
-                  <span className="mt-1 line-clamp-2 text-sm text-ink">{decisionTitle(decisionSummary.items[0])}</span>
+                  <span className="mt-1 line-clamp-2 text-sm text-ink">{decisionSummary.items[0].decisionOutcome || decisionTitle(decisionSummary.items[0])}</span>
                   {decisionDetails(decisionSummary.items[0]) && <span className="mt-1 block text-xs text-muted">{decisionDetails(decisionSummary.items[0])}</span>}
                 </button>}
                 {newestPin && <button type="button" className="group-rail-link" onClick={() => onJumpToMessage?.(channel.id, newestPin.id)}>
@@ -761,6 +780,8 @@ export default function ChatView({
         </div>
       </aside>
 
+      {leadContactGroupId === channel.id && channel.isGroup && <GroupLeadContact key={channel.id} group={channel} meId={meId}
+        onContact={onContactLead} onClose={() => setLeadContactGroupId(null)} />}
       {showDecisions && channel.isGroup && <GroupDecisions key={channel.id} channel={channel} summary={decisionSummary}
         meId={meId} canManageGroup={canManageGroup} onClose={() => setShowDecisions(false)} onJump={onJumpToMessage} />}
 

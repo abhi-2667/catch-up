@@ -236,6 +236,7 @@ model Message {
   decisionOwner User? @relation("DecisionOwners", fields: [decisionOwnerId], references: [id], onDelete: SetNull)
   decisionDueOn DateTime? @db.Date
   decisionCompletedAt DateTime?
+  decisionOutcome String?
 
   @@index([channelId, createdAt, id])
   @@index([channelId, decisionAt])

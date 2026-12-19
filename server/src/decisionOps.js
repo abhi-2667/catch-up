@@ -4,6 +4,7 @@ export const decisionFields = {
   decisionOwnerId: true,
   decisionDueOn: true,
   decisionCompletedAt: true,
+  decisionOutcome: true,
 };
 
 export const decisionSelect = {

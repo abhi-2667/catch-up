@@ -177,7 +177,7 @@ const memberIdList = z
   .default([])
   .transform((ids) => [...new Set(ids)].slice(0, 50));
 
-export const dmBody = z.object({ userId: id });
+export const dmBody = z.object({ userId: id, groupId: id.optional() });
 
 export const groupBody = z.object({
   name: groupName,

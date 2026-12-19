@@ -26,7 +26,7 @@ export function deletedMessageData() {
   return {
     isDeleted: true, content: "", updatedAt: new Date(),
     pinnedAt: null, pinnedById: null,
-    decisionAt: null, decisionById: null, decisionOwnerId: null, decisionDueOn: null, decisionCompletedAt: null,
+    decisionAt: null, decisionById: null, decisionOwnerId: null, decisionDueOn: null, decisionCompletedAt: null, decisionOutcome: null,
   };
 }
 

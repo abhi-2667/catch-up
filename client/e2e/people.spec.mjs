@@ -63,7 +63,7 @@ test("people search retries an outage, reaches message requests, and supports mo
     await dialog.getByRole("button", { name: `Message @${b.username}` }).click();
     const direct = from.getByRole("complementary", { name: "Direct message overview" });
     await expect(direct.getByText("@" + b.username)).toBeVisible();
-    await expect(from.getByPlaceholder("Message @" + b.username)).toBeVisible();
+    await expect(from.getByPlaceholder("Private message to @" + b.username)).toBeVisible();
     await direct.getByRole("button", { name: new RegExp("@" + b.username) }).click();
     const profile = from.getByRole("dialog", { name: "Profile of " + b.username });
     await expect(profile).toBeVisible();
@@ -221,7 +221,7 @@ test("group selection survives multiple searches and authorized members receive 
     await expect(page.getByRole("heading", { name: "Weekend planning", exact: true })).toBeVisible();
     const groupOverview = page.getByRole("complementary", { name: "Group overview" });
     await expect(groupOverview.getByText("@" + b.username)).toBeVisible();
-    await expect(page.getByPlaceholder("Message Weekend planning")).toBeVisible();
+    await expect(page.getByPlaceholder("Message everyone in Weekend planning")).toBeVisible();
     await peer.getByRole("region", { name: "Recent conversations" }).getByRole("button", { name: /^Weekend planning/ }).click();
 
     await page.getByRole("button", { name: "Toggle conversation info" }).click();
@@ -356,7 +356,7 @@ test("switching chats during an attachment upload keeps the send in its original
     await expect(input).toHaveValue("");
 
     await page.getByRole("button", { name: /^Second draft room/ }).click();
-    await expect(input).toHaveAttribute("placeholder", "Message Second draft room");
+    await expect(input).toHaveAttribute("placeholder", "Message everyone in Second draft room");
     await input.fill("A different draft");
     await expect(input).toHaveValue("A different draft");
     finishUpload();
@@ -833,15 +833,22 @@ test("catch-up digest, decision assignments, and moderation work across accounts
     await digest.getByRole("region", { name: "Your assigned decisions" }).getByRole("button", { name: /Deliver the slides/ }).click();
     await expect(thread(to).getByText("Deliver the slides on Friday", { exact: true })).toBeVisible();
 
+    const assignedCard = thread(to).getByRole("group", { name: "Message from " + a.username }).filter({ hasText: "Deliver the slides on Friday" });
+    await expect(assignedCard.getByText("Decision needed")).toBeVisible();
+    await assignedCard.getByRole("button", { name: "Decide", exact: true }).click();
+    await assignedCard.getByLabel("Decision outcome").fill("We will deliver the slides on Friday morning.");
+    await assignedCard.getByRole("button", { name: "Publish decision" }).click();
+    await expect(assignedCard.getByText("Outcome shared with the group")).toBeVisible();
     await to.getByRole("button", { name: "Toggle conversation info" }).click();
     await to.getByRole("dialog", { name: "Conversation info" }).getByRole("button", { name: "Group decisions" }).click();
     const memberDecisions = to.getByRole("dialog", { name: "Group decisions" });
     await expect(memberDecisions.getByRole("button", { name: "Edit assignment" })).toHaveCount(0);
-    await memberDecisions.getByRole("button", { name: "Mark complete" }).click();
     await expect(memberDecisions.getByRole("button", { name: "Reopen decision" })).toBeVisible();
+    await expect(memberDecisions.getByText("We will deliver the slides on Friday morning.")).toBeVisible();
     await memberDecisions.getByRole("button", { name: "Close group decisions" }).click();
     await from.getByRole("complementary", { name: "Group overview" }).getByRole("button", { name: "Group decisions" }).click();
     await expect(decisions.getByText(/Completed/)).toBeVisible();
+    await expect(decisions.getByText("We will deliver the slides on Friday morning.")).toBeVisible();
     await decisions.getByRole("button", { name: "Close group decisions" }).click();
 
     const target = thread(to).getByRole("group", { name: "Message from " + a.username }).filter({ hasText: "Confirm the slide order" });
@@ -853,6 +860,18 @@ test("catch-up digest, decision assignments, and moderation work across accounts
     await reportDialog.getByLabel("Additional details (optional)").fill(reportDetails);
     await reportDialog.getByRole("button", { name: "Submit report" }).click();
     await expect(reportDialog).toHaveCount(0);
+
+    await to.getByRole("button", { name: "Contact group lead", exact: true }).click();
+    const leadContact = to.getByRole("dialog", { name: "Contact group lead" });
+    await expect(leadContact.getByText("The group won’t receive your message.", { exact: false })).toBeVisible();
+    await leadContact.getByRole("button", { name: new RegExp(a.username) }).click();
+    await expect(to.getByRole("heading", { name: "@" + a.username })).toBeVisible();
+    await send(to, "Private question for the group lead");
+    await expect(thread(from).getByText("Private question for the group lead")).toHaveCount(0);
+    await expect(from.getByRole("complementary", { name: "Inbox" }).getByText("Message requests")).toBeVisible();
+    await to.goto("/c/" + channel.id);
+    await expect(thread(to).getByText("Confirm the slide order", { exact: true })).toBeVisible();
+    await expect(thread(to).getByText("Private question for the group lead")).toHaveCount(0);
 
     await prisma.user.update({ where: { username: c.username }, data: { isAdmin: true } });
     await adminPage.reload();

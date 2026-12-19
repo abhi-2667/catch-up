@@ -72,7 +72,7 @@ export const api = {
   setReadingPoint: (channelId, messageId) => req("/api/channels/" + encodeURIComponent(channelId) + "/reading-point", {
     method: "PUT", body: { messageId },
   }),
-  createDM: (userId) => req("/api/channels/dm", { method: "POST", body: { userId } }),
+  createDM: (userId, groupId) => req("/api/channels/dm", { method: "POST", body: { userId, ...(groupId && { groupId }) } }),
   createGroup: (name, memberIds) => req("/api/channels/group", { method: "POST", body: { name, memberIds } }),
   renameChannel: (channelId, name) => req(`/api/channels/${channelId}`, { method: "PATCH", body: { name } }),
   setChannelSettings: (channelId, patch) => req(`/api/channels/${channelId}`, { method: "PATCH", body: patch }),

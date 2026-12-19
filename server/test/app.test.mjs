@@ -1811,6 +1811,13 @@ test("decision assignments and the catch-up digest respect membership and owners
   const taskPath = markedPath + "-task";
   await assert.rejects(api(markedPath, { method: "PUT", token: peer.token, body: { marked: true } }), /403/);
   await assert.rejects(api(markedPath, { method: "PUT", token: outsider.token, body: { marked: true } }), /404/);
+  const contact = await api("/api/channels/dm", { method: "POST", token: assignee.token, body: { userId: organizer.user.id, groupId: channel.id } });
+  assert.equal(contact.channel.isGroup, false);
+  assert.equal(contact.channel.members.length, 2);
+  assert.ok(!contact.channel.members.some((member) => member.id === peer.user.id));
+  await assert.rejects(api("/api/channels/dm", { method: "POST", token: outsider.token, body: { userId: organizer.user.id, groupId: channel.id } }), /403/);
+  await assert.rejects(api("/api/channels/dm", { method: "POST", token: assignee.token, body: { userId: peer.user.id, groupId: channel.id } }), /403/);
+  await assert.rejects(api("/api/messages/" + contact.channel.id, { token: peer.token }), /403/);
   const adminsPath = "/api/channels/" + channel.id + "/admins";
   await api(adminsPath, { method: "POST", token: organizer.token, body: { userId: peer.user.id } });
   await api(markedPath, { method: "PUT", token: peer.token, body: { marked: true } });
@@ -1890,9 +1897,17 @@ test("decision assignments and the catch-up digest respect membership and owners
   assert.equal(limited.pending.count, 7);
   assert.equal(limited.pending.items.length, 5);
 
-  const complete = await api(taskPath, { method: "PUT", token: assignee.token, body: { done: true } });
+  await assert.rejects(api(taskPath, { method: "PUT", token: peer.token, body: { done: true, outcome: "Not authorized" } }), /403/);
+  await assert.rejects(api(taskPath, { method: "PUT", token: assignee.token, body: { outcome: "No completion" } }), /400/);
+  const outcome = "Publish the approved draft tomorrow.";
+  const complete = await api(taskPath, { method: "PUT", token: assignee.token, body: { done: true, outcome } });
   assert.ok(complete.decision.decisionCompletedAt);
-  const replay = await api(taskPath, { method: "PUT", token: assignee.token, body: { done: true } });
+  assert.equal(complete.decision.decisionOutcome, outcome);
+  const visible = await api("/api/messages/" + channel.id + "/decisions", { token: peer.token });
+  assert.equal(visible.decisions.find((item) => item.id === first.id)?.decisionOutcome, outcome);
+  await assert.rejects(api("/api/messages/" + channel.id + "/decisions", { token: outsider.token }), /404/);
+  await assert.rejects(api(taskPath, { method: "PUT", token: assignee.token, body: { done: true, outcome: "Different outcome" } }), /409/);
+  const replay = await api(taskPath, { method: "PUT", token: assignee.token, body: { done: true, outcome } });
   assert.equal(replay.decision.decisionCompletedAt, complete.decision.decisionCompletedAt);
   assert.equal((await api("/api/digest?day=" + day, { token: assignee.token })).assigned.length, 0);
   assert.equal((await api(overviewPath, { token: assignee.token })).deadlines.count, 0);
@@ -1900,6 +1915,7 @@ test("decision assignments and the catch-up digest respect membership and owners
   const reassigned = await api("/api/messages/" + channel.id + "/decisions", { token: organizer.token });
   assert.equal(reassigned.decisions[0].decisionOwnerId, peer.user.id);
   assert.equal(reassigned.decisions[0].decisionCompletedAt, null);
+  assert.equal(reassigned.decisions[0].decisionOutcome, null);
   await api("/api/channels/" + channel.id + "/members/" + peer.user.id, { method: "DELETE", token: organizer.token });
   const after = await api("/api/messages/" + channel.id + "/decisions", { token: organizer.token });
   assert.equal(after.decisions[0].decisionOwnerId, null);

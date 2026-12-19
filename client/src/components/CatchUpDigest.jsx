@@ -123,7 +123,7 @@ export default function CatchUpDigest({ socket, onClose, onJump, onFollowUp }) {
                 onClick={() => jump(item.channelId, item.id)} />)}
             </Section>
             <Section title="Recent group decisions" icon={Flag} count={data.decisions.length} empty="No other group decisions marked in the last seven days.">
-              {data.decisions.map((item) => <Row key={item.id} title={decisionTitle(item)}
+              {data.decisions.map((item) => <Row key={item.id} title={item.decisionOutcome || decisionTitle(item)}
                 subtitle={[item.channel?.name, decisionDetails(item), new Date(item.decisionAt).toLocaleDateString()].filter(Boolean).join(" · ")}
                 onClick={() => jump(item.channelId, item.id)} />)}
             </Section>

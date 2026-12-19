@@ -475,10 +475,10 @@ function Shell() {
     setFollowUpContext(null);
     navigate(id ? `/c/${id}` : "/");
   }, [navigate]);
-  const applyDecision = useCallback(({ id, channelId, decisionAt, decisionById, decisionOwnerId, decisionDueOn, decisionCompletedAt }) => {
+  const applyDecision = useCallback(({ id, channelId, decisionAt, decisionById, decisionOwnerId, decisionDueOn, decisionCompletedAt, decisionOutcome }) => {
     setMessagesByChannel((previous) => ({ ...previous,
       [channelId]: (previous[channelId] ?? []).map((message) =>
-        message.id === id ? { ...message, decisionAt, decisionById, decisionOwnerId, decisionDueOn, decisionCompletedAt } : message),
+        message.id === id ? { ...message, decisionAt, decisionById, decisionOwnerId, decisionDueOn, decisionCompletedAt, decisionOutcome } : message),
     }));
   }, []);
 
@@ -979,8 +979,8 @@ function Shell() {
     refreshChannels();
   }, [refreshChannels, selectChannel]);
 
-  const handleNewDM = useCallback(async (peerId) => {
-    const { channel } = await api.createDM(peerId);
+  const handleNewDM = useCallback(async (peerId, groupId) => {
+    const { channel } = await api.createDM(peerId, groupId);
     openCreatedChannel(channel);
   }, [openCreatedChannel]);
 
@@ -1453,6 +1453,7 @@ function Shell() {
           unreadAnchor={unreadAnchor && unreadAnchor.channelId === activeId ? unreadAnchor : null}
           onOpenImage={openLightbox}
           onOpenProfile={openProfile}
+          onContactLead={handleNewDM}
           meId={user.id}
           meUsername={user.username}
           meIsAdmin={!!user.isAdmin}

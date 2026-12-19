@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUpRight, Check, Flag, Pencil, X } from "lucide-react";
+import { ArrowUpRight, Flag, Pencil, X } from "lucide-react";
 import { api } from "../api.js";
+import DecisionResolution from "./DecisionResolution.jsx";
 import { useFocusTrap } from "../lib/focusTrap.js";
 import { formatDueDate, localDay } from "./FollowUpSchedule.jsx";
 
@@ -117,11 +118,12 @@ function DecisionCard({ item, channel, meId, canManageGroup, onJump, refresh }) 
               {canManage && <button type="button" className="btn-quiet px-2" onClick={edit} disabled={busy}>
                 <Pencil size={14} aria-hidden="true" /> {hasTask ? "Edit assignment" : "Assign owner and deadline"}
               </button>}
-              {canComplete && <button type="button" className="btn-quiet px-2 text-accent-text" disabled={busy}
-                onClick={() => save({ done: !item.decisionCompletedAt })}>
-                <Check size={14} aria-hidden="true" /> {item.decisionCompletedAt ? "Reopen decision" : "Mark complete"}
-              </button>}
             </div>
+            <DecisionResolution key={item.id + ":" + (item.decisionOwnerId ?? "")} completed={!!item.decisionCompletedAt}
+              canResolve={canComplete} outcome={item.decisionOutcome} onSave={async (change) => {
+                await api.updateDecisionTask(item.id, change);
+                refresh();
+              }} />
           </>
         )}
         {error && <p className="mt-2 text-xs text-danger" role="alert">{error}</p>}

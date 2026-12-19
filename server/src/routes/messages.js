@@ -340,7 +340,7 @@ router.put("/:messageId/decision", validate({
     const updated = await tx.message.updateMany({
       where: visible,
       data: marked ? { decisionAt: new Date(), decisionById: userId } : {
-        decisionAt: null, decisionById: null, decisionOwnerId: null, decisionDueOn: null, decisionCompletedAt: null,
+        decisionAt: null, decisionById: null, decisionOwnerId: null, decisionDueOn: null, decisionCompletedAt: null, decisionOutcome: null,
       },
     });
     if (!updated.count) return null;
@@ -358,12 +358,14 @@ const decisionTaskBody = z.object({
   ownerId: id.nullable().optional(),
   dueOn: z.iso.date().refine((value) => !value.startsWith("0000")).nullable().optional(),
   done: z.boolean().optional(),
-}).refine((value) => Object.values(value).some((field) => field !== undefined), "Choose a change.");
+  outcome: z.string().trim().min(1).max(1000).optional(),
+}).refine((value) => Object.values(value).some((field) => field !== undefined), "Choose a change.")
+  .refine((value) => value.outcome === undefined || value.done === true, "Publish an outcome when completing a decision.");
 
 router.put("/:messageId/decision-task", validate({ params: messageParams, body: decisionTaskBody }), async (req, res) => {
   const userId = req.user.id;
   const messageId = req.params.messageId;
-  const { ownerId, dueOn, done } = req.body;
+  const { ownerId, dueOn, done, outcome } = req.body;
   const membership = decisionMembership(userId);
   const result = await prisma.$transaction(async (tx) => {
     const candidate = await tx.message.findFirst({
@@ -398,13 +400,17 @@ router.put("/:messageId/decision-task", validate({ params: messageParams, body: 
       where: { channelId: decision.channelId, userId: ownerId, hiddenAt: null }, select: { id: true },
     })) return { error: "Choose a current group member.", status: 400 };
     const changedOwner = ownerId !== undefined && ownerId !== decision.decisionOwnerId;
+    if (outcome !== undefined && decision.decisionCompletedAt && !changedOwner && decision.decisionOutcome !== outcome) {
+      return { error: "Reopen the decision before changing its outcome.", status: 409 };
+    }
     const updated = await tx.message.update({
       where: { id: messageId },
       data: {
         decisionOwnerId: ownerId,
         decisionDueOn: dueOn === undefined ? undefined : dueOn ? new Date(dueOn + "T00:00:00Z") : null,
         decisionCompletedAt: done === undefined ? changedOwner ? null : undefined
-          : done ? decision.decisionCompletedAt ?? new Date() : null,
+          : done ? (changedOwner ? new Date() : decision.decisionCompletedAt ?? new Date()) : null,
+        decisionOutcome: done === false || changedOwner ? outcome ?? null : outcome,
       },
       select: decisionSelect,
     });

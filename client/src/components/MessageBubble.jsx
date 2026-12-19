@@ -1,3 +1,4 @@
+import DecisionResolution from "./DecisionResolution.jsx";
 import { NotebookPen } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
@@ -148,6 +149,8 @@ export default function MessageBubble({
   onTogglePin,
   onMarkDecision,
   onUpdateDecision,
+  onOpenDecision,
+  groupMembers = [],
   onReport,
   onFollowUp,
   isReadingPoint,
@@ -165,7 +168,6 @@ export default function MessageBubble({
   const [reactionTrigger, setReactionTrigger] = useState(null);
   const closeReactionPicker = useCallback(() => setReactionTrigger(null), []);
   const [reactionBusy, setReactionBusy] = useState(false);
-  const [decisionBusy, setDecisionBusy] = useState(false);
   const reactionRequest = useRef(false);
   const canMarkDecision = !!onMarkDecision;
   const decisionAction = msg.decisionAt ? "Remove decision mark" : "Mark as decision";
@@ -254,7 +256,11 @@ export default function MessageBubble({
 
   const canAct = !editing && !msg.pending && !msg.failed;
   const imageOnly = attIsImg && !msg.poll && !(msg.content ?? "").trim();
-  const bare = imageOnly && !editing && !msg.pinnedAt && !msg.replyTo && !(showSender && !grouped);
+  const isDecision = !!msg.decisionAt && !msg.isDeleted;
+  const decisionOwner = groupMembers.find((member) => member.id === msg.decisionOwnerId);
+  const hasDecisionTask = !!(msg.decisionOwnerId || msg.decisionDueOn || msg.decisionCompletedAt);
+  const canResolveDecision = hasDecisionTask && (msg.decisionOwnerId ? msg.decisionOwnerId === meId : canMarkDecision);
+  const bare = imageOnly && !editing && !msg.pinnedAt && !msg.replyTo && !isDecision && !(showSender && !grouped);
 
   const metaTone = mine ? "text-on-accent/80" : "text-muted";
 
@@ -276,15 +282,22 @@ export default function MessageBubble({
       )}
       <div
         className={`relative min-w-0 ${showSender ? "max-w-[calc(100%_-_40px)] sm:max-w-[calc(100%_-_48px)]" : "max-w-[86%] sm:max-w-[76%]"} ${bare ? "p-1" : "px-3.5 py-2"} text-sm leading-relaxed ${
-          showSender
+          isDecision ? "decision-message mt-5 rounded-2xl border" : showSender
             ? mine ? "group-message--mine rounded-lg border" : "rounded-lg border border-line bg-panel text-ink"
             : mine ? "message-bubble--mine rounded-xl rounded-br-md border" : "rounded-xl rounded-bl-md border border-line bg-panel text-ink"
         } ${msg.pending ? "opacity-70" : ""} ${msg.failed ? "ring-2 ring-danger/60" : ""}`}
       >
-        {showSender && !grouped && (
-          <span className={`mb-0.5 block text-xs font-semibold ${mine ? "text-on-accent" : "text-accent-text"}`}>
+        {showSender && (!grouped || isDecision) && (
+          <span className={`block text-xs font-semibold ${isDecision ? "absolute -top-5 left-0 text-accent-text" : mine ? "mb-0.5 text-on-accent" : "mb-0.5 text-accent-text"}`}>
             {mine ? "You" : senderName}
           </span>
+        )}
+
+        {isDecision && (
+          <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-xs font-semibold text-ok">
+            <Flag size={14} aria-hidden="true" />
+            {msg.decisionCompletedAt ? "Decision completed" : hasDecisionTask ? "Decision needed" : "Group decision"}
+          </div>
         )}
 
         {msg.replyTo && (
@@ -483,24 +496,19 @@ export default function MessageBubble({
           </p>
         )}
 
-        {msg.decisionAt && !msg.isDeleted && (
-          <div className="mt-2 rounded-lg border border-teal-500/20 bg-panel px-2.5 py-2">
-            <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-accent-text">
-              <Flag size={13} aria-hidden="true" /> Group decision
-              {msg.decisionCompletedAt && <span className="rounded-full bg-ok/10 px-2 py-0.5 text-ok">Completed</span>}
+        {isDecision && (
+          <div className="mt-2">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+              {msg.decisionOwnerId && <span className="decision-assignment-tag">{msg.decisionOwnerId === meId ? "Assigned to you" : decisionOwner ? "@" + decisionOwner.username : "Assigned member"}</span>}
+              {msg.decisionDueOn && <span className={`rounded-full px-2.5 py-1 ${msg.decisionDueOn.slice(0, 10) < localDay() && !msg.decisionCompletedAt ? "bg-warn/10 text-warn" : "bg-ok/10 text-ok"}`}>Due {formatDueDate(msg.decisionDueOn.slice(0, 10))}</span>}
+              {!msg.decisionOwnerId && !msg.decisionDueOn && <span className="text-xs font-medium text-muted">Shared with the group</span>}
             </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
-              {msg.decisionOwnerId === meId && <span className="rounded-full bg-accent-surface px-2 py-0.5 text-accent-text">Assigned to you</span>}
-              {msg.decisionDueOn && <span className={`rounded-full px-2 py-0.5 ${msg.decisionDueOn.slice(0, 10) < localDay() && !msg.decisionCompletedAt ? "bg-warn/10 text-warn" : "bg-ok/10 text-ok"}`}>Due {formatDueDate(msg.decisionDueOn.slice(0, 10))}</span>}
-            </div>
-            {msg.decisionOwnerId === meId && onUpdateDecision && (
-              <button type="button" disabled={decisionBusy} className="btn-ghost mt-2 min-h-8 px-2.5 py-1 text-xs" onClick={async () => {
-                if (decisionBusy) return;
-                setDecisionBusy(true);
-                try { await onUpdateDecision(msg.id, { done: !msg.decisionCompletedAt }); }
-                catch (error) { toast(error.message || "Couldn’t update decision.", "error"); }
-                finally { setDecisionBusy(false); }
-              }}>{msg.decisionCompletedAt ? "Reopen decision" : "Mark decision complete"}</button>
+            <DecisionResolution key={msg.id + ":" + (msg.decisionOwnerId ?? "")} completed={!!msg.decisionCompletedAt} canResolve={canResolveDecision && !!onUpdateDecision}
+              outcome={msg.decisionOutcome} onSave={(change) => onUpdateDecision(msg.id, change)} />
+            {canMarkDecision && onOpenDecision && (
+              <button type="button" className="btn-quiet mt-1 min-h-8 px-2 text-xs text-accent-text" onClick={onOpenDecision}>
+                {hasDecisionTask ? "Manage decision" : "Assign owner and deadline"}
+              </button>
             )}
           </div>
         )}

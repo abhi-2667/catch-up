@@ -287,8 +287,18 @@ router.put("/:channelId/reading-point", validate({
 // POST /api/channels/dm — get-or-create 1:1 channel.
 router.post("/dm", validate({ body: dmBody }), async (req, res) => {
   const meId = req.user.id;
-  const { userId } = req.body;
+  const { userId, groupId } = req.body;
   if (userId === meId) return res.status(400).json({ error: "Invalid peer." });
+  if (groupId) {
+    const group = await prisma.channel.findFirst({
+      where: {
+        id: groupId, isGroup: true, members: { some: { userId: meId, hiddenAt: null } },
+        AND: [{ members: { some: { userId, role: "ADMIN", hiddenAt: null } } }],
+      },
+      select: { id: true },
+    });
+    if (!group) return res.status(403).json({ error: "Choose a current admin of a group you belong to." });
+  }
   const peer = await prisma.user.findUnique({ where: { id: userId } });
   if (!peer) return res.status(404).json({ error: "User not found." });
   // blocks run both ways — neither party can open the DM
