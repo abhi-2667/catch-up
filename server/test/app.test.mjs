@@ -1342,9 +1342,23 @@ test("presence stays inside conversations and can be hidden immediately", async 
   await api("/api/auth/me", { method: "PATCH", token: owner, body: { isPrivate: true } });
   await delay(200);
   assert.deepEqual(outsiderEvents, []);
-  assert.equal(knownEvents.at(-1)?.status, null);
+  const firstMasked = knownEvents.findIndex((event) => event.status === null);
+  assert.notEqual(firstMasked, -1, "a connected peer receives the privacy change");
+  assert.ok(knownEvents.slice(firstMasked).every((event) => event.status === null && event.lastSeen === null),
+    "a delayed connection event must never reveal presence again after hiding it");
   const { channels } = await api("/api/channels", { token: peer });
   assert.equal(channels[0].members.find((member) => member.id === a.id).status, null);
+  // Reconnect immediately before blocking, while the owner is visible again.
+  await api("/api/auth/me", { method: "PATCH", token: owner, body: { isPrivate: false } });
+  knownEvents.length = 0;
+  const reconnect = await connect(owner);
+  await api(`/api/users/${a.id}/block`, { method: "PUT", token: peer });
+  await delay(200);
+  const blockedAt = knownEvents.findIndex((event) => event.status === null);
+  assert.notEqual(blockedAt, -1, "blocking clears the existing presence indicator");
+  assert.ok(knownEvents.slice(blockedAt).every((event) => event.status === null && event.lastSeen === null),
+    "a delayed reconnect must never reveal presence to a blocked peer");
+  reconnect.close();
   await assert.rejects(api("/api/auth/me", { method: "PATCH", token: owner, body: { statusText: "Old story" } }), /400/);
   ownerSocket.close();
 });

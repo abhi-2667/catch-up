@@ -50,17 +50,13 @@ async function notifyChange(req, peerId, channels, blocked) {
   const io = req.app.get("io");
   if (!io) return;
   const meId = req.user.id;
-  for (const [viewer, other] of [[meId, peerId], [peerId, meId]]) {
-    if (blocked) io.to("user:" + viewer).emit("presence:update", { userId: other, status: null, lastSeen: null });
+  for (const viewer of [meId, peerId]) {
     for (const { id } of channels) io.to("user:" + viewer).emit("channel:updated", { channelId: id });
   }
-  if (!blocked) {
-    const users = await prisma.user.findMany({
-      where: { id: { in: [meId, peerId] } },
-      select: { id: true, status: true, lastSeen: true, isPrivate: true },
-    });
-    await Promise.all(users.map((user) => emitPresenceUpdate(io, user)));
-  }
+  await Promise.all([
+    emitPresenceUpdate(io, meId, blocked ? { blockedViewer: peerId } : undefined),
+    emitPresenceUpdate(io, peerId, blocked ? { blockedViewer: meId } : undefined),
+  ]);
 }
 
 // PUT /api/users/:userId/block — idempotent block

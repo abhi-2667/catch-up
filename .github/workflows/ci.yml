@@ -10,6 +10,7 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:17
@@ -27,8 +28,8 @@ jobs:
       JWT_SECRET: 5932b4c84d8a16b7e16b13e32402c7985932b4c84d8a16b7e16b13e32402c798
       NODE_ENV: test
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
           cache: npm
@@ -49,6 +50,15 @@ jobs:
         env:
           NODE_ENV: production
       - run: npm --prefix client exec -- playwright install --with-deps chromium
-      - run: npm --prefix client run test:e2e
+      - name: Browser end-to-end tests
+        run: npm --prefix client run test:e2e
         env:
           UPLOAD_STORAGE: database
+      - name: Upload browser failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: playwright-failure
+          path: client/test-results/
+          if-no-files-found: ignore
+          retention-days: 7

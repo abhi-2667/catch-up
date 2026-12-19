@@ -535,7 +535,7 @@ router.patch("/me", authMiddleware, validate({ body: updateProfileBody }), async
   if (body.isPrivate !== undefined) data.isPrivate = body.isPrivate;
   if (Object.keys(data).length === 0) return res.status(400).json({ error: "Nothing to update." });
   const user = await prisma.user.update({ where: { id: req.user.id }, data, select: publicUser });
-  if ("isPrivate" in data) await emitPresenceUpdate(req.app.get("io"), user);
+  if ("isPrivate" in data) await emitPresenceUpdate(req.app.get("io"), user.id);
   res.json({ user });
 });
 

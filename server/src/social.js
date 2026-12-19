@@ -51,19 +51,41 @@ async function presenceAudience(userId) {
   };
 }
 
-export async function emitPresenceUpdate(io, row) {
-  if (!io || !row?.id) return;
-  try {
-    const { contacts, hidden } = await presenceAudience(row.id);
-    const active = { userId: row.id, status: row.status ?? "OFFLINE",
-      lastSeen: new Date(row.lastSeen ?? Date.now()).toISOString() };
-    const masked = { userId: row.id, status: null, lastSeen: null };
-    for (const target of contacts) {
-      if (hidden.has(target)) continue;
-      const payload = row.isPrivate && target !== row.id ? masked : active;
-      io.to(`user:${target}`).emit("presence:update", payload);
+// Serialize per-user broadcasts and read the current privacy setting at publication time.
+// A delayed connection setup must never undo a more recent privacy change.
+const presencePublications = new Map();
+
+export async function emitPresenceUpdate(io, userId, { blockedViewer } = {}) {
+  if (!io || !userId) return;
+  const previous = presencePublications.get(userId) ?? Promise.resolve();
+  const publication = previous.then(async () => {
+    try {
+      const { contacts, hidden } = await presenceAudience(userId);
+      const row = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { status: true, lastSeen: true, isPrivate: true },
+      });
+      if (!row) return;
+
+      const active = { userId, status: row.status ?? "OFFLINE",
+        lastSeen: new Date(row.lastSeen ?? Date.now()).toISOString() };
+      const masked = { userId, status: null, lastSeen: null };
+      if (blockedViewer && hidden.has(blockedViewer)) {
+        io.to(`user:${blockedViewer}`).emit("presence:update", masked);
+      }
+      for (const target of contacts) {
+        if (hidden.has(target)) continue;
+        const payload = row.isPrivate && target !== userId ? masked : active;
+        io.to(`user:${target}`).emit("presence:update", payload);
+      }
+    } catch (e) {
+      console.error("presence fan-out failed", e);
     }
-  } catch (e) {
-    console.error("presence fan-out failed", e);
+  });
+  presencePublications.set(userId, publication);
+  try {
+    await publication;
+  } finally {
+    if (presencePublications.get(userId) === publication) presencePublications.delete(userId);
   }
 }

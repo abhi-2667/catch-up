@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { prisma } from "../../server/src/prisma.js";
 
 function account(prefix) {
@@ -303,7 +304,11 @@ test("group selection survives multiple searches and authorized members receive 
       if (screen === page) {
         const downloaded = screen.waitForEvent("download");
         await viewer.getByRole("link", { name: "Download image" }).click();
-        expect((await downloaded).suggestedFilename()).toBe("planning-photo.png");
+        const imageDownload = await downloaded;
+        expect(imageDownload.suggestedFilename()).toBe("planning-photo.png");
+        expect(await imageDownload.failure()).toBeNull();
+        const downloadedBytes = await readFile(await imageDownload.path());
+        expect(downloadedBytes).toEqual(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=", "base64"));
         await screen.keyboard.press("Escape");
       } else {
         await viewer.getByRole("button", { name: "Close image" }).click();
@@ -312,7 +317,8 @@ test("group selection survives multiple searches and authorized members receive 
       await expect(photo).toBeFocused();
     }
   } finally {
-    await Promise.all([owner.close(), member.close(), other.close()]);
+    // Finalize each context's trace/download files before closing the next.
+    for (const context of [owner, member, other]) await context.close();
   }
 });
 
@@ -632,6 +638,50 @@ test("private follow-ups keep their dates and are searchable from the workspace"
   }
 });
 
+test("hiding activity stays private when another device reconnects", async ({ browser, baseURL }) => {
+  const [owner, peer] = await Promise.all([
+    browser.newContext({ baseURL, serviceWorkers: "block" }),
+    browser.newContext({ baseURL, serviceWorkers: "block" }),
+  ]);
+  try {
+    const a = account("presence_owner");
+    const b = account("presence_peer");
+    const headers = { Origin: baseURL };
+    await Promise.all([register(owner, baseURL, a), register(peer, baseURL, b)]);
+    const { user } = await (await owner.request.get("/api/users/@" + b.username + "/profile")).json();
+    const created = await owner.request.post("/api/channels/dm", { headers, data: { userId: user.id } });
+    await expect(created).toBeOK();
+    const { channel } = await created.json();
+    const [from, to] = await Promise.all([owner.newPage(), peer.newPage()]);
+    await from.goto("/c/" + channel.id);
+    await send(from, "Privacy check");
+    await to.goto("/c/" + channel.id);
+    await to.getByRole("button", { name: "Accept", exact: true }).click();
+    await expect(to.getByText("Direct message · Active now", { exact: true })).toBeVisible();
+
+    await from.goto("/settings");
+    await from.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Privacy" }).click();
+    const hideActivity = from.getByRole("switch", { name: "Hide activity" });
+    await hideActivity.click();
+    await expect(hideActivity).toBeChecked();
+    await expect(to.getByText("Direct message · Activity unavailable", { exact: true })).toBeVisible();
+
+    const otherDevice = await owner.newPage();
+    await otherDevice.goto("/c/" + channel.id);
+    await expect(thread(otherDevice).getByText("Privacy check", { exact: true })).toBeVisible();
+    await expect(to.getByText("Direct message · Activity unavailable", { exact: true })).toBeVisible();
+    await to.reload();
+    await expect(to.getByText("Direct message · Activity unavailable", { exact: true })).toBeVisible();
+
+    await hideActivity.click();
+    await expect(hideActivity).not.toBeChecked();
+    await expect(to.getByText("Direct message · Active now", { exact: true })).toBeVisible();
+    await otherDevice.close();
+  } finally {
+    await Promise.all([owner.close(), peer.close()]);
+  }
+});
+
 test("a private reading spot survives reload and resumes the original message", async ({ browser, baseURL }) => {
   test.setTimeout(60_000);
   const owner = await browser.newContext({
@@ -887,7 +937,7 @@ test("catch-up digest, decision assignments, and moderation work across accounts
     await adminPage.getByRole("button", { name: /^Removed/ }).click();
     await expect(report.getByText("Message removed", { exact: true })).toBeVisible();
   } finally {
-    await Promise.all([organizer.close(), assignee.close(), moderator.close()]);
+    for (const context of [organizer, assignee, moderator]) await context.close();
     await prisma.$disconnect();
   }
 });

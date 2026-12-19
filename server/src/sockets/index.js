@@ -493,22 +493,22 @@ export function registerSocketHandlers(io) {
       if (wentOffline) {
         const lastSeen = new Date();
         try {
-          const me = await prisma.user.update({
+          await prisma.user.update({
             where: { id: userId },
             data: { status: "OFFLINE", lastSeen },
-            select: { isPrivate: true },
+            select: { id: true },
           });
-          await emitPresenceUpdate(io, { id: userId, status: "OFFLINE", lastSeen, ...me });
+          await emitPresenceUpdate(io, userId);
         } catch {}
       }
     });
 
     // ---- async setup, AFTER the listeners are in place ----
     try {
-      const me = await prisma.user.update({
+      await prisma.user.update({
         where: { id: userId },
         data: { status: "ONLINE" },
-        select: { isPrivate: true },
+        select: { id: true },
       });
       socket.join(`user:${userId}`);
       // auto-join all ACTIVE member rooms so background messages arrive for
@@ -517,7 +517,7 @@ export function registerSocketHandlers(io) {
       memberships.forEach((m) => socket.join(m.channelId));
       // the socket may have disconnected mid-setup — never resurrect it
       if (socket.connected) {
-        await emitPresenceUpdate(io, { id: userId, status: "ONLINE", lastSeen: new Date(), ...me });
+        await emitPresenceUpdate(io, userId);
       }
     } catch (e) {
       console.error("connection setup failed", e);
