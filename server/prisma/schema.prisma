@@ -371,6 +371,8 @@ model Upload {
   mimeType   String
   size       Int
   data       Bytes?
+  objectKey  String?  @unique
+  objectReadyAt DateTime?
   createdAt  DateTime @default(now())
   uploader   User     @relation(fields: [uploaderId], references: [id], onDelete: Cascade)
 

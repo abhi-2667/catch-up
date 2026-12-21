@@ -217,7 +217,7 @@ export function registerSocketHandlers(io) {
           }
 
           const attRow = await storedAttachment(attachment, tx);
-          if (attRow && !(await ownsUpload(userId, attRow.url.split("/").pop(), tx))) {
+          if (attachment && (!attRow || !(await ownsUpload(userId, attRow.url.split("/").pop(), tx)))) {
             abort("Upload the file again before sending it.", "UPLOAD_UNAVAILABLE");
           }
           const pollData = poll == null ? null : validatePoll(poll);

@@ -49,6 +49,24 @@ Production requires verified email. The Docker image sets the application paths 
 
 [Render Docker deployment](https://render.com/docs/docker) · [Brevo transactional API](https://developers.brevo.com/docs/send-a-transactional-email)
 
+### 4. Private object storage (recommended for file sharing)
+
+1. In [Cloudflare R2](https://dash.cloudflare.com/), activate R2 and create a private Standard bucket named `catch-up-attachments`. Keep public access disabled.
+2. Create an R2 API token with Object Read & Write permissions restricted to this bucket. Copy the S3 endpoint, access key ID and secret access key into Render's environment settings.
+
+| Variable | Value |
+| --- | --- |
+| `UPLOAD_STORAGE` | `object` |
+| `S3_BUCKET` | `catch-up-attachments` |
+| `S3_ENDPOINT` | `https://<account-id>.r2.cloudflarestorage.com` |
+| `S3_REGION` | `auto` |
+| `S3_ACCESS_KEY_ID` | Bucket-scoped access key ID |
+| `S3_SECRET_ACCESS_KEY` | Bucket-scoped secret access key |
+
+3. Redeploy and check `/api/health` reports `uploadStorage: "object"`. Send a file from one account, download it from another authorized account, and repeat after a service restart. Confirm a third account outside the conversation cannot download it.
+
+New files use the private bucket, with access controlled by the application and metadata in PostgreSQL. Existing database-backed files remain readable. If reverting to database-backed writes, retain the S3 credentials so existing object-backed files remain readable. The application enforces a shared 2 GiB object quota and a 10 MiB individual upload limit. R2 Standard has a free monthly allowance of 10 GB-month, 1 million Class A requests and 10 million Class B requests. Activation and usage beyond the free allowance may require billing. [R2 pricing](https://developers.cloudflare.com/r2/pricing/) · [R2 setup](https://developers.cloudflare.com/r2/get-started/) · [API tokens](https://developers.cloudflare.com/r2/api/tokens/)
+
 ## Before opening registration
 
 | Set up | What Catch Up needs |
@@ -58,7 +76,7 @@ Production requires verified email. The Docker image sets the application paths 
 | Domain and TLS | Set `CLIENT_URL` to the exact HTTPS origin, such as `https://chat.example.com`. Configure the proxy for WebSocket upgrades and leave its idle timeout above the sum of the server’s ping interval and timeout. |
 | Trusted proxy | Set `TRUST_PROXY` to the actual proxy IP or CIDR when traffic can only reach the app through that proxy and it controls forwarded headers. Leave it unset for direct traffic. Check the host’s guidance before configuring it. |
 | Application secrets | Generate a unique `JWT_SECRET` with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. Store it in the host’s secret manager. Set a separate `TOTP_ENCRYPTION_KEY` and back it up securely. Losing that key makes previously enrolled authenticators unusable. |
-| Uploads | Set `UPLOAD_STORAGE=database` on ephemeral hosts for the 100 MiB shared allowance. With the default filesystem mode, mount a persistent volume at `/var/lib/hearth/uploads` and back it up alongside PostgreSQL. Test an upload, restart the service, and download it as a member of the chat. The per-file upload limit is 10 MB. |
+| Uploads | Use private object storage as described above, or set `UPLOAD_STORAGE=database` on ephemeral hosts for the 100 MiB shared allowance. With the default filesystem mode, mount a persistent volume at `/var/lib/hearth/uploads` and back it up alongside PostgreSQL. Test an upload, restart the service, and download it as a member of the chat. The per-file upload limit is 10 MiB. |
 | Owner account | Register the intended administrator on a private staging instance first. Set `BOOTSTRAP_ADMIN_EMAIL` to that account’s email and restart while there are no existing server admins. Verify the owner role before opening registration. Audit admin roles if you’re upgrading a database created by an older build. |
 | Optional browser push | Generate a VAPID key pair and configure `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and a real contact URI in `VAPID_SUBJECT`. Test notifications on supported devices over HTTPS. |
 | Account email | Configure a verified sender in Brevo or Resend and select the matching email provider and API key. Production always requires verified email and refuses to start without a mail provider. Existing accounts must verify before continuing to use the workspace. Set `REQUIRE_VERIFIED_EMAIL=true` to exercise the gate in development with a configured provider. |

@@ -4,7 +4,7 @@ import { prisma } from "../prisma.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { validate, adminReportsQuery, adminReportParams } from "../validation.js";
 import { deletedMessageData, messageInclude, notifyMessageDeleted } from "../messageDeletion.js";
-import { DATABASE_UPLOADS, databaseUpload, resolveStoredUpload, UPLOAD_DIR } from "../uploads.js";
+import { DURABLE_UPLOADS, durableUpload, resolveStoredUpload, UPLOAD_DIR } from "../uploads.js";
 
 const router = Router();
 router.use(authMiddleware);
@@ -61,10 +61,13 @@ router.get("/reports/:reportId/attachment", requireAdmin, validate({ params: adm
   const filename = attachment && await resolveStoredUpload(attachment.url);
   if (!filename) return res.status(404).json({ error: "Reported attachment not found." });
   res.setHeader("Cache-Control", "private, no-store");
-  if (DATABASE_UPLOADS) {
-    const file = await databaseUpload(filename);
-    if (!file) return res.sendStatus(404);
-    return res.attachment(attachment.name).type(file.mimeType).send(file.data);
+  try {
+    const file = await durableUpload(filename);
+    if (file) return res.attachment(attachment.name).type(file.mimeType).send(file.data);
+    if (DURABLE_UPLOADS) return res.sendStatus(404);
+  } catch (error) {
+    if (error.code === "UPLOAD_STORAGE_UNAVAILABLE") return res.status(503).json({ error: error.message });
+    throw error;
   }
   res.download(path.resolve(UPLOAD_DIR, filename), attachment.name);
 });

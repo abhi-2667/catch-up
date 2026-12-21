@@ -2,6 +2,7 @@ import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
 import { prisma } from "./prisma.js";
+import { OBJECT_UPLOADS, putObject, readObject, deleteObject } from "./objectStorage.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -14,6 +15,10 @@ fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 export const MAX_BYTES = 10 * 1024 * 1024; // 10 MB
 export const DATABASE_UPLOADS = process.env.UPLOAD_STORAGE === "database";
 const DATABASE_UPLOAD_LIMIT = 100 * 1024 * 1024; // bounded portfolio storage
+const OBJECT_UPLOAD_LIMIT = 2 * 1024 * 1024 * 1024;
+export const DURABLE_UPLOADS = DATABASE_UPLOADS || OBJECT_UPLOADS;
+export const UPLOAD_STORAGE_MODE = OBJECT_UPLOADS ? "object" : DATABASE_UPLOADS ? "database" : "filesystem";
+const durableReady = { OR: [{ data: { not: null } }, { objectKey: { not: null }, objectReadyAt: { not: null } }] };
 
 export const ALLOWED_MIMES = new Set([
   "image/jpeg",
@@ -129,22 +134,20 @@ function storedFilename(url) {
 }
 
 export async function resolveStoredUpload(url, db = prisma) {
-  if (!DATABASE_UPLOADS) return resolveUploadUrl(url);
   const filename = storedFilename(url);
   if (!filename) return null;
-  const upload = await db.upload.findFirst({ where: { filename, data: { not: null } }, select: { filename: true } });
-  return upload?.filename ?? null;
+  const upload = await db.upload.findFirst({ where: { filename, ...durableReady }, select: { filename: true } });
+  return upload?.filename ?? (DURABLE_UPLOADS ? null : resolveUploadUrl(url));
 }
 
 export async function storedAttachment(att, db = prisma) {
-  if (!DATABASE_UPLOADS) return toAttachmentRow(att);
   const filename = storedFilename(att?.url);
   if (!filename) return null;
   const upload = await db.upload.findFirst({
-    where: { filename, data: { not: null } },
+    where: { filename, ...durableReady },
     select: { filename: true, mimeType: true, size: true },
   });
-  if (!upload) return null;
+  if (!upload) return DURABLE_UPLOADS ? null : toAttachmentRow(att);
   return {
     url: "/uploads/" + upload.filename,
     name: typeof att.name === "string" && att.name.trim() ? att.name.trim().slice(0, 120) : upload.filename,
@@ -154,11 +157,35 @@ export async function storedAttachment(att, db = prisma) {
 }
 
 export async function persistUpload(record, diskPath, db = prisma) {
-  if (!DATABASE_UPLOADS) return db.upload.create({ data: record });
+  if (!DURABLE_UPLOADS) return db.upload.create({ data: record });
   const bytes = await fs.promises.readFile(diskPath);
+  if (OBJECT_UPLOADS) {
+    // Reserve space before transferring bytes. The pending row makes interrupted
+    // uploads discoverable by cleanup, but cannot be attached or downloaded.
+    const objectKey = "catch-up/" + record.filename;
+    const reserved = await db.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(78192347)`;
+      const usage = await tx.upload.aggregate({ where: { objectKey: { not: null } }, _sum: { size: true } });
+      if ((usage._sum.size ?? 0) + bytes.length > OBJECT_UPLOAD_LIMIT) {
+        throw Object.assign(new Error("Upload storage is full. Please remove unused files or try a smaller upload."), { code: "UPLOAD_QUOTA" });
+      }
+      return tx.upload.create({ data: { ...record, objectKey } });
+    });
+    try {
+      await putObject(objectKey, bytes, record.mimeType);
+      return await db.upload.update({ where: { id: reserved.id }, data: { objectReadyAt: new Date() } });
+    } catch (error) {
+      // Retain the reservation if deletion fails so the maintenance pass can retry.
+      try {
+        await deleteObject(objectKey);
+        await db.upload.deleteMany({ where: { id: reserved.id } });
+      } catch (cleanupError) {
+        console.error("Object upload cleanup deferred", cleanupError.message);
+      }
+      throw error;
+    }
+  }
   return db.$transaction(async (tx) => {
-    // Accounts share a bounded free-tier allowance. Concurrent uploads
-    // cannot both pass the size check and exceed it.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(78192346)`;
     const usage = await tx.upload.aggregate({ where: { data: { not: null } }, _sum: { size: true } });
     if ((usage._sum.size ?? 0) + bytes.length > DATABASE_UPLOAD_LIMIT) {
@@ -168,12 +195,19 @@ export async function persistUpload(record, diskPath, db = prisma) {
   });
 }
 
-export function databaseUpload(filename, db = prisma) {
+// Legacy database attachments remain readable after choosing object storage.
+// Object reads use the database's verified MIME type and expected byte length.
+export async function durableUpload(filename, db = prisma) {
   if (!storedFilename("/uploads/" + filename)) return null;
-  return db.upload.findFirst({
-    where: { filename, data: { not: null } },
-    select: { data: true, mimeType: true },
+  const row = await db.upload.findUnique({
+    where: { filename },
+    select: { data: true, objectKey: true, objectReadyAt: true, mimeType: true, size: true },
   });
+  if (!row) return null;
+  if (row.data) return { data: Buffer.from(row.data), mimeType: row.mimeType };
+  if (!row.objectKey || !row.objectReadyAt) return null;
+  const data = await readObject(row.objectKey, row.size);
+  return data ? { data, mimeType: row.mimeType } : null;
 }
 
 // /uploads is private. A requester may see a file when they uploaded it
@@ -212,7 +246,7 @@ export function isImage(mimeType) {
 
 // Delete the stored file behind an attachment URL (best-effort — used when
 // a message is soft-deleted, so the bytes don't outlive the message).
-export async function removeUploadFile(url) {
+export async function removeUploadFile(url, db = prisma) {
   // NOTE: "/uploads/".length is 9 — the old `slice(10)` dropped the first
   // character of the filename, so deleted messages/channels never removed
   // their bytes (they lingered until the next boot sweep).
@@ -222,17 +256,20 @@ export async function removeUploadFile(url) {
       : null;
   if (!filename) return;
   const [attachment, avatar, channel] = await Promise.all([
-    prisma.attachment.findFirst({ where: { url, message: { isDeleted: false } }, select: { id: true } }),
-    prisma.user.findFirst({ where: { avatarUrl: url }, select: { id: true } }),
-    prisma.channel.findFirst({ where: { imageUrl: url }, select: { id: true } }),
+    db.attachment.findFirst({ where: { url, message: { isDeleted: false } }, select: { id: true } }),
+    db.user.findFirst({ where: { avatarUrl: url }, select: { id: true } }),
+    db.channel.findFirst({ where: { imageUrl: url }, select: { id: true } }),
   ]);
-  if (attachment || avatar || channel) return;
+  if (attachment || avatar || channel) return false;
+  const record = await db.upload.findUnique({ where: { filename }, select: { objectKey: true } });
+  if (record?.objectKey) await deleteObject(record.objectKey);
   try {
     fs.unlinkSync(path.join(UPLOAD_DIR, filename));
   } catch {}
   // best-effort metadata cleanup (the file is already gone; a stale row just
   // means the sweep has one more candidate to ignore)
-  await prisma.upload.deleteMany({ where: { filename } });
+  await db.upload.deleteMany({ where: { filename } });
+  return true;
 }
 
 // Boot sweep: delete files no DB row references anymore (crashed deletes,
@@ -256,14 +293,14 @@ export async function sweepOrphanUploads(prisma, { minAgeMs = 60 * 60 * 1000 } =
     return { removed: 0, repaired: 0 }; // dir unreadable → change nothing
   }
 
-  const [attRows, avatarRows, channelRows, uploadRows] = await Promise.all([
+  const [attRows, avatarRows, channelRows, uploadRows, durableRows] = await Promise.all([
     prisma.attachment.findMany({ where: { message: { isDeleted: false } }, select: { url: true } }),
     prisma.user.findMany({ where: { avatarUrl: { not: null } }, select: { id: true, avatarUrl: true } }),
     prisma.channel.findMany({ where: { imageUrl: { not: null } }, select: { id: true, imageUrl: true } }),
     prisma.upload.findMany({
-      where: DATABASE_UPLOADS ? { data: { not: null } } : undefined,
-      select: { id: true, filename: true, createdAt: true },
+      select: { id: true, filename: true, createdAt: true, objectKey: true, objectReadyAt: true },
     }),
+    prisma.upload.findMany({ where: durableReady, select: { filename: true } }),
   ]);
   const persisted = new Set(
     [...attRows.map((r) => r.url), ...avatarRows.map((r) => r.avatarUrl), ...channelRows.map((r) => r.imageUrl)]
@@ -277,10 +314,18 @@ export async function sweepOrphanUploads(prisma, { minAgeMs = 60 * 60 * 1000 } =
   const stale = uploadRows.filter(
     (u) => !persisted.has(u.filename) && new Date(u.createdAt).getTime() < staleCutoff
   );
-  if (stale.length > 0) {
-    await prisma.upload.deleteMany({ where: { id: { in: stale.map((u) => u.id) } } }).catch(() => {});
+  const staleIds = new Set();
+  let removed = 0;
+  for (const upload of stale) {
+    try {
+      if (await removeUploadFile("/uploads/" + upload.filename, prisma)) {
+        staleIds.add(upload.id);
+        removed++;
+      }
+    } catch (error) {
+      console.error("Upload cleanup deferred", error.message);
+    }
   }
-  const staleIds = new Set(stale.map((u) => u.id));
   const referenced = new Set([
     ...persisted,
     ...uploadRows.filter((u) => !staleIds.has(u.id)).map((u) => u.filename),
@@ -298,26 +343,25 @@ export async function sweepOrphanUploads(prisma, { minAgeMs = 60 * 60 * 1000 } =
     })),
   ];
   let repaired = 0;
-  const databaseFiles = new Set(uploadRows.map((row) => row.filename));
+  const durableFiles = new Set(durableRows.map((row) => row.filename));
   for (const o of orphans) {
     const filename = path.basename(o.url);
     if (!filename) continue;
     try {
-      if (DATABASE_UPLOADS) {
-        if (!databaseFiles.has(filename)) throw new Error("Missing stored bytes");
-      } else await fsp.stat(path.join(UPLOAD_DIR, filename));
+      if (durableFiles.has(filename)) continue;
+      if (DURABLE_UPLOADS) throw new Error("Missing stored bytes");
+      await fsp.stat(path.join(UPLOAD_DIR, filename));
     } catch {
       await o.clear().catch(() => {});
       repaired++;
     }
   }
 
-  if (files.length === 0) return { removed: 0, repaired };
+  if (files.length === 0) return { removed, repaired };
 
   const cutoff = Date.now() - minAgeMs;
-  let removed = 0;
   for (const f of files) {
-    if (f === ".gitkeep" || referenced.has(f)) continue;
+    if (f === ".gitkeep" || (referenced.has(f) && !durableFiles.has(f))) continue;
     const abs = path.join(UPLOAD_DIR, f);
     try {
       const st = await fsp.stat(abs);

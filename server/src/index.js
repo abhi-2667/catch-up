@@ -22,7 +22,7 @@ import adminRoutes from "./routes/admin.js";
 import digestRoutes from "./routes/digest.js";
 import uploadRoutes from "./routes/uploads.js";
 import pushRoutes from "./routes/push.js";
-import { UPLOAD_DIR, DATABASE_UPLOADS, databaseUpload, sweepOrphanUploads, canAccessUpload } from "./uploads.js";
+import { UPLOAD_DIR, DURABLE_UPLOADS, UPLOAD_STORAGE_MODE, durableUpload, sweepOrphanUploads, canAccessUpload } from "./uploads.js";
 import { registerSocketHandlers } from "./sockets/index.js";
 import { backfillReceipts, repairFalseSeen } from "./receipts.js";
 import { startReminderDelivery } from "./reminders.js";
@@ -86,7 +86,7 @@ for (const path of ["verification-email", "verify-email", "forgot-password", "re
 app.get("/api/health", async (_req, res) => {
   try {
     await prisma.$queryRaw`SELECT 1`;
-    res.json({ ok: true, time: new Date().toISOString() });
+    res.json({ ok: true, time: new Date().toISOString(), uploadStorage: UPLOAD_STORAGE_MODE });
   } catch {
     res.status(503).json({ ok: false, error: "Database unavailable." });
   }
@@ -140,12 +140,16 @@ app.use(
   uploadsAuth,
   uploadsAccess,
   async (req, res, next) => {
-    if (!DATABASE_UPLOADS) return next();
     const filename = path.basename(decodeURIComponent(req.path));
-    const file = await databaseUpload(filename);
-    if (!file) return res.sendStatus(404);
-    res.setHeader("Cache-Control", "private, no-store");
-    res.type(file.mimeType).send(file.data);
+    try {
+      const file = await durableUpload(filename);
+      if (!file) return DURABLE_UPLOADS ? res.sendStatus(404) : next();
+      res.setHeader("Cache-Control", "private, no-store");
+      res.type(file.mimeType).send(file.data);
+    } catch (error) {
+      if (error.code === "UPLOAD_STORAGE_UNAVAILABLE") return res.status(503).json({ error: error.message });
+      throw error;
+    }
   },
   express.static(UPLOAD_DIR, {
     dotfiles: "ignore",

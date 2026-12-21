@@ -518,6 +518,23 @@ test("removeUploadFile deletes the whole filename (no off-by-one slice)", async 
   }
 });
 
+test("a missing attachment cannot silently turn a send into text only", async () => {
+  const { token, user: sender } = await signup("t_missing_upload_" + stamp());
+  const { user: peer } = await signup("t_missing_peer_" + stamp());
+  const { channel } = await api("/api/channels/group", {
+    method: "POST", token, body: { name: "Missing upload", memberIds: [peer.id] },
+  });
+  const socket = await connect(token);
+  const clientId = randomUUID();
+  const result = await emitAck(socket, "send_message", {
+    channelId: channel.id, clientId, content: "Do not lose the file",
+    attachment: { url: "/uploads/nonexistent_" + randomUUID() + ".txt", name: "missing.txt", mimeType: "text/plain", size: 1 },
+  });
+  assert.equal(result.code, "UPLOAD_UNAVAILABLE");
+  assert.equal(await prisma.message.count({ where: { senderId: sender.id, clientId } }), 0);
+  socket.close();
+});
+
 test("uploads: magic bytes enforced and ownership recorded", async () => {
   const { token: tok, user } = await signup(`t_upl_${stamp()}`);
   const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);

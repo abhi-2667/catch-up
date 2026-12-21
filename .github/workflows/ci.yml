@@ -45,6 +45,10 @@ jobs:
       - run: node --test server/test/databaseUploads.test.mjs
         env:
           UPLOAD_STORAGE: database
+      - name: Object storage restart and failure tests
+        run: node --test server/test/databaseUploads.test.mjs
+        env:
+          UPLOAD_STORAGE: object
       - run: npm --prefix client run typecheck
       - run: npm --prefix client run build
         env:
