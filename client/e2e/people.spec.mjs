@@ -386,13 +386,14 @@ test("the landing page links to signup and shows each real loading stage", async
   try {
     const page = await guest.newPage();
     await page.goto("/", { waitUntil: "domcontentloaded" });
-    await expect(page.getByRole("heading", { name: "Group chat you can come back to." })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Group chat that keeps work moving." })).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "Create account", exact: true })).toBeInViewport({ ratio: 1 });
     const preview = page.getByRole("img", { name: /Catch Up workspace/ });
     const workspace = page.getByRole("group", { name: "Workspace view" });
     await expect(preview).toBeVisible();
     await expect(preview).toHaveAttribute("data-view", "overview");
     await expect(page.getByRole("link", { name: "Try the demo" })).toHaveCount(0);
-    await expect(workspace.getByRole("button", { name: "Overview" })).toHaveAttribute("aria-pressed", "true");
+    await expect(workspace.getByRole("button", { name: "Inbox" })).toHaveAttribute("aria-pressed", "true");
     await workspace.getByRole("button", { name: "Reading spot" }).click();
     await expect(workspace.getByRole("button", { name: "Reading spot" })).toHaveAttribute("aria-pressed", "true");
     await expect(preview).toHaveAttribute("data-view", "reading");
@@ -400,8 +401,14 @@ test("the landing page links to signup and shows each real loading stage", async
     await workspace.getByRole("button", { name: "Group decisions" }).click();
     await expect(workspace.getByRole("button", { name: "Group decisions" })).toHaveAttribute("aria-pressed", "true");
     await expect(preview).toHaveAttribute("data-view", "decisions");
-    await expect(page.getByText(/sidebar keeps the latest decision/)).toBeVisible();
-    await workspace.getByRole("button", { name: "Overview" }).click();
+    await expect(page.getByText(/owner records an outcome/)).toBeVisible();
+    await workspace.getByRole("button", { name: "Contact lead" }).click();
+    await expect(preview).toHaveAttribute("data-view", "lead");
+    await expect(page.getByText(/start a private direct conversation/)).toBeVisible();
+    await workspace.getByRole("button", { name: "Follow-ups" }).click();
+    await expect(preview).toHaveAttribute("data-view", "followups");
+    await expect(page.getByText(/personal reminder stays private/)).toBeVisible();
+    await workspace.getByRole("button", { name: "Inbox" }).click();
     await expect(preview).toHaveAttribute("data-view", "overview");
     await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "Create account", exact: true }).click();
     await expect(page).toHaveURL(/\/signup$/);

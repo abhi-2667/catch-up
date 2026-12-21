@@ -137,6 +137,10 @@ function DecisionCard({ item, channel, meId, canManageGroup, onJump, refresh }) 
 
 export default function GroupDecisions({ channel, summary, onJump, onClose, meId, canManageGroup }) {
   const { items: decisions, error, refresh } = summary;
+  const decisionSections = [
+    { title: "Open decisions", items: decisions?.filter((item) => !item.decisionCompletedAt) ?? [] },
+    { title: "Resolved", items: decisions?.filter((item) => item.decisionCompletedAt) ?? [] },
+  ];
   const panel = useRef(null);
   const closeButton = useRef(null);
   useFocusTrap(panel, true);
@@ -158,7 +162,7 @@ export default function GroupDecisions({ channel, summary, onJump, onClose, meId
           <div className="min-w-0 flex-1">
             <h2 className="font-display text-xl font-semibold">Group decisions</h2>
             <p className="truncate text-sm text-muted">{channel.name}</p>
-            <p className="mt-1 text-xs text-muted">{canManageGroup ? "You manage decisions as a group admin." : "Group admins manage decisions. Assigned members update their own status."}</p>
+            <p className="mt-1 text-xs text-muted">{canManageGroup ? "You’re a group lead. Assign decisions and manage deadlines." : "Group leads assign decisions. Assigned members publish outcomes for everyone."}</p>
           </div>
           <button ref={closeButton} type="button" className="icon-btn" aria-label="Close group decisions" onClick={onClose}><X size={18} /></button>
         </header>
@@ -168,10 +172,17 @@ export default function GroupDecisions({ channel, summary, onJump, onClose, meId
             <button type="button" className="btn-ghost mt-2" onClick={refresh}>Try again</button>
           </div> : !decisions ? <p role="status" className="text-sm text-muted">Loading group decisions…</p>
           : !decisions.length ? <p className="text-sm text-muted">{canManageGroup ? "Open a message’s actions and choose Mark as decision to add it here." : "Decisions recorded by group admins will appear here."}</p>
-          : <ul className="space-y-2">
-            {decisions.map((item) => <DecisionCard key={item.id} item={item} channel={channel} meId={meId}
-              canManageGroup={canManageGroup} refresh={refresh} onJump={() => { onClose(); onJump(channel.id, item.id); }} />)}
-          </ul>}
+          : <div className="space-y-5">
+            {decisionSections.filter((section) => section.items.length > 0).map(({ title, items }) => (
+              <section key={title} aria-label={title}>
+                <h3 className="mb-2 flex items-center justify-between text-xs font-semibold text-muted">{title}<span className="rounded-full bg-panel px-2 py-0.5 text-ink">{items.length}</span></h3>
+                <ul className="space-y-2">
+                  {items.map((item) => <DecisionCard key={item.id} item={item} channel={channel} meId={meId}
+                    canManageGroup={canManageGroup} refresh={refresh} onJump={() => { onClose(); onJump(channel.id, item.id); }} />)}
+                </ul>
+              </section>
+            ))}
+          </div>}
         </div>
       </section>
     </div>

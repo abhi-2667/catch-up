@@ -751,12 +751,12 @@ export default function ChatView({
                   </button>}
                 </div>
                 <ul className="mt-1 space-y-0.5">
-                  {groupMembers.slice(0, 5).map((member) => (
+                  {[...groupMembers].sort((a, b) => Number(b.role === "ADMIN") - Number(a.role === "ADMIN")).slice(0, 5).map((member) => (
                     <li key={member.id}>
                       <button type="button" onClick={() => onOpenProfile?.(member)} className="flex min-h-10 w-full items-center gap-2 rounded-md px-2 text-left hover:bg-hover">
                         <Avatar user={member} size={28} />
-                        <span className="min-w-0 flex-1 truncate text-xs font-medium text-ink">{member.id === meId ? "You" : "@" + member.username}</span>
-                        {member.role === "ADMIN" && <Crown size={13} className="shrink-0 text-muted" aria-label="Group admin" />}
+                        <span className="min-w-0 flex-1"><span className="block truncate text-xs font-medium text-ink">{member.id === meId ? "You" : "@" + member.username}</span>{member.role === "ADMIN" && <span className="block text-[11px] text-muted">Group lead</span>}</span>
+                        {member.role === "ADMIN" && <Crown size={14} className="shrink-0 text-accent-text" aria-label="Group admin" />}
                       </button>
                     </li>
                   ))}
