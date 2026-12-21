@@ -78,7 +78,7 @@ router.post("/", (req, res) => {
     } catch (e) {
       await discardStage();
       if (e.code === "UPLOAD_QUOTA") return res.status(413).json({ error: e.message });
-      if (e.code === "UPLOAD_STORAGE_UNAVAILABLE") return res.status(503).json({ error: e.message });
+      if (e.code === "UPLOAD_STORAGE_UNAVAILABLE") return res.status(503).json({ error: e.message, code: e.code, storageIssue: e.storageIssue });
       console.error("upload failed", e);
       res.status(500).json({ error: "Upload failed." });
     }

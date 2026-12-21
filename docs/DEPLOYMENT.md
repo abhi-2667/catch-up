@@ -65,6 +65,8 @@ Production requires verified email. The Docker image sets the application paths 
 
 3. Redeploy and check `/api/health` reports `uploadStorage: "object"`. Send a file from one account, download it from another authorized account, and repeat after a service restart. Confirm a third account outside the conversation cannot download it.
 
+For Backblaze B2, create a private bucket and a bucket-scoped Read and Write application key. Use the bucket's S3 endpoint (for example `https://s3.us-east-005.backblazeb2.com`), `S3_REGION=us-east-005`, the B2 key ID as `S3_ACCESS_KEY_ID`, and the application key as `S3_SECRET_ACCESS_KEY`. Catch Up also derives the region from the B2 endpoint automatically. Set the bucket lifecycle to keep only the last version so deleted objects' older versions are cleaned up. [Backblaze S3 setup](https://help.backblaze.com/hc/en-us/articles/360047425453-Getting-Started-with-the-S3-Compatible-API) · [Lifecycle rules](https://www.backblaze.com/docs/cloud-storage-lifecycle-rules)
+
 New files use the private bucket, with access controlled by the application and metadata in PostgreSQL. Existing database-backed files remain readable. If reverting to database-backed writes, retain the S3 credentials so existing object-backed files remain readable. The application enforces a shared 2 GiB object quota and a 10 MiB individual upload limit. R2 Standard has a free monthly allowance of 10 GB-month, 1 million Class A requests and 10 million Class B requests. Activation and usage beyond the free allowance may require billing. [R2 pricing](https://developers.cloudflare.com/r2/pricing/) · [R2 setup](https://developers.cloudflare.com/r2/get-started/) · [API tokens](https://developers.cloudflare.com/r2/api/tokens/)
 
 ## Before opening registration

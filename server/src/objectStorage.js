@@ -1,12 +1,19 @@
 import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
 
 export const OBJECT_UPLOADS = process.env.UPLOAD_STORAGE === "object";
-const bucket = process.env.S3_BUCKET;
-const endpoint = process.env.S3_ENDPOINT;
+const bucket = process.env.S3_BUCKET?.trim();
+const endpoint = process.env.S3_ENDPOINT?.trim();
 let client;
 
-function storageError(cause) {
-  return Object.assign(new Error("File storage is temporarily unavailable.", { cause }), { code: "UPLOAD_STORAGE_UNAVAILABLE" });
+function storageError(cause, operation = "configure") {
+  const knownReasons = new Set([
+    "AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch", "AuthorizationHeaderMalformed",
+    "InvalidArgument", "InvalidRequest", "NoSuchBucket", "InvalidBucketName", "AllAccessDisabled",
+    "InvalidToken", "ExpiredToken", "SlowDown", "ServiceUnavailable", "InternalError", "AbortError",
+  ]);
+  const reason = knownReasons.has(cause?.name) ? cause.name : "Unknown";
+  console.error("Object storage request failed", { operation, reason, status: cause?.$metadata?.httpStatusCode });
+  return Object.assign(new Error("File storage is temporarily unavailable.", { cause }), { code: "UPLOAD_STORAGE_UNAVAILABLE", storageIssue: reason });
 }
 
 function getClient() {
@@ -16,9 +23,14 @@ function getClient() {
   if (!bucket || !accessKeyId || !secretAccessKey) {
     throw storageError(new Error("S3_BUCKET, S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY must be configured."));
   }
+  // B2 displays its S3 endpoint as a hostname, and requires signing with the
+  // region embedded in that hostname. Accept a hostname copied verbatim.
+  const endpointUrl = endpoint ? new URL(endpoint.includes("://") ? endpoint : "https://" + endpoint) : null;
+  const b2Region = endpointUrl?.hostname.match(/^s3\.([a-z0-9-]+)\.backblazeb2\.com$/i)?.[1];
+  if (b2Region && endpointUrl.pathname === "/" + bucket) endpointUrl.pathname = "/";
   client = new S3Client({
-    region: process.env.S3_REGION || (endpoint ? "auto" : "us-east-1"),
-    ...(endpoint && { endpoint, forcePathStyle: true }),
+    region: b2Region || process.env.S3_REGION?.trim() || (endpoint ? "auto" : "us-east-1"),
+    ...(endpointUrl && { endpoint: endpointUrl.toString(), forcePathStyle: true }),
     credentials: { accessKeyId, secretAccessKey },
     requestChecksumCalculation: "WHEN_REQUIRED",
     responseChecksumValidation: "WHEN_REQUIRED",
@@ -35,7 +47,7 @@ export async function putObject(key, bytes, mimeType) {
       Bucket: bucket, Key: key, Body: bytes, ContentLength: bytes.length, ContentType: mimeType,
     }), { abortSignal: AbortSignal.timeout(20_000) });
   } catch (error) {
-    throw storageError(error);
+    throw storageError(error, "upload");
   }
 }
 
@@ -53,7 +65,7 @@ export async function readObject(key, expectedSize) {
     return bytes;
   } catch (error) {
     if (error?.name === "NoSuchKey" || error?.$metadata?.httpStatusCode === 404) return null;
-    throw storageError(error);
+    throw storageError(error, "download");
   }
 }
 
@@ -63,6 +75,6 @@ export async function deleteObject(key) {
       abortSignal: AbortSignal.timeout(15_000),
     });
   } catch (error) {
-    throw storageError(error);
+    throw storageError(error, "delete");
   }
 }
