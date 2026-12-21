@@ -10,11 +10,13 @@ Catch Up pairs private real-time messaging with a personal follow-up list. Find 
 
 **Offline outbox.** Send text, replies, or attachments while an open chat is disconnected. IndexedDB keeps the queue on that browser and account, and the client retries with the same send ID after reconnect. Reopening the workspace still requires a working session check. Browser storage limits and clearing site data affect queued sends.
 
-**Reminders and decisions.** Schedule a private reminder on a follow-up and jump back to its source message. The inbox shows due reminders, and configured browser push can notify you when Catch Up is closed. Group members can mark decisions from message actions and find them again in the group’s **Group decisions** summary.
+**Reminders and decisions.** Schedule a private reminder on a follow-up and jump back to its source message. The inbox shows due reminders, and configured browser push can notify you when Catch Up is closed. Group administrators can record decisions from message actions, and members can find them again in the group’s **Group decisions** summary.
 
 **Catch-up digest.** Open Catch up in the inbox to see unread conversations and saved reading spots, private follow-ups due within seven days, open decisions assigned to you, and decisions marked in your groups during the last seven days. The digest loads on demand and shows up to 12 items per section.
 
-**Decision ownership.** The member who marked a decision or a group administrator can assign an owner from the current group and set a calendar deadline. The owner can complete or reopen it. Removing a member clears their assignments and the original decision stays linked to the message.
+**Decision ownership.** A group administrator can assign a decision to a current group member and set a calendar deadline. The assigned member can complete it with a shared outcome or reopen it. Removing a member clears their assignments and the original decision stays linked to the message.
+
+**File sharing.** Catch Up supports private S3-compatible object storage as well as database-backed storage. The server checks upload ownership and conversation access before attaching or serving files, validates supported file types, and preserves existing database-backed attachments when switching storage providers. [Object storage setup](docs/DEPLOYMENT.md#4-private-object-storage-recommended-for-file-sharing)
 
 **Moderation.** Server administrators can review reports at `/moderation`, download a reported attachment, dismiss a report, or remove a reported message. Resolution records the reviewer and timestamp. Ordinary members and group administrators cannot access the server-wide dashboard.
 
