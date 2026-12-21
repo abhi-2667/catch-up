@@ -22,13 +22,13 @@ import {
   ArchiveRestore,
   Pencil,
   Settings,
-  Sun,
-  Moon,
+  ArrowLeft,
+  ChevronRight,
+  LayoutGrid,
   Command,
   ShieldCheck,
 } from "lucide-react";
 import Brand from "./Brand.jsx";
-import { isDark, setTheme } from "../lib/theme.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { listStamp, timeAgo } from "./MessageBubble.jsx";
 import Avatar from "./Avatar.jsx";
@@ -82,7 +82,6 @@ export default function Sidebar({
   onToggleMute,
   onToggleArchive,
   presence,
-  connected,
   typingByChannel = {},
   onOpenSettings,
   onOpenFollowUps,
@@ -95,9 +94,10 @@ export default function Sidebar({
   onOpenShortcuts,
 }) {
   const { user, logout } = useAuth();
-  const [dark, setDark] = useState(() => isDark());
   const [tab, setTab] = useState("all");
   const [profileMenu, setProfileMenu] = useState(false);
+  const [profileTools, setProfileTools] = useState(false);
+  const profileMenuRef = useRef(null);
   const [newChatMenu, setNewChatMenu] = useState(false);
   const newChatMenuRef = useRef(null);
   const newChatButtonRef = useRef(null);
@@ -134,12 +134,8 @@ export default function Sidebar({
   }, []);
 
   useEffect(() => {
-    function onTheme() {
-      setDark(isDark());
-    }
-    window.addEventListener("hearth:theme", onTheme);
-    return () => window.removeEventListener("hearth:theme", onTheme);
-  }, []);
+    if (profileMenu) profileMenuRef.current?.querySelector("button")?.focus();
+  }, [profileMenu, profileTools]);
 
   const searchRef = useRef(null);
   useEffect(() => {
@@ -618,7 +614,7 @@ export default function Sidebar({
           <div className="relative min-w-0 flex-1">
             <button
               type="button"
-              onClick={() => setProfileMenu((o) => !o)}
+              onClick={() => { setProfileTools(false); setProfileMenu((open) => !open); }}
               title="Account"
               aria-label="Open account menu"
               aria-expanded={profileMenu}
@@ -631,83 +627,27 @@ export default function Sidebar({
             {profileMenu && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setProfileMenu(false)} aria-hidden />
-                <div className="menu absolute bottom-[calc(100%+6px)] left-0 z-50 w-full min-w-[15rem] max-h-[min(70vh,30rem)] overflow-y-auto animate-pop-in">
-                  <div className="flex items-center gap-3 px-2 py-2">
-                    <Avatar user={user} size={34} online={connected} />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-[12.5px] font-semibold text-ink">{user?.username}</p>
-                      <p className="truncate text-xs text-muted">
-                        {connected ? "Online" : "Reconnecting…"}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="my-1 h-px bg-line" />
-                  <button type="button" className="menu-item" onClick={() => { setProfileMenu(false); onOpenDigest(); }}>
-                    <BookOpenCheck size={15} /> Catch up
-                  </button>
-                  <button type="button" className="menu-item" onClick={() => { setProfileMenu(false); onOpenFollowUps(); }}>
-                    <NotebookPen size={15} /> Follow-ups
-                  </button>
-                  <button type="button" className="menu-item" onClick={() => { setProfileMenu(false); onOpenWorkspaceSearch(); }}>
-                    <Search size={15} /> Search workspace
-                  </button>
-                  {noChats && <button type="button" className="menu-item" onClick={() => { setProfileMenu(false); setShowArchived(true); setTab("all"); }}>
-                    <Archive size={15} /> Archived conversations
-                  </button>}
-                  {totalUnread > 0 && <button type="button" className="menu-item" onClick={() => { setProfileMenu(false); onMarkAllRead(); }}>
-                    <CheckCheck size={15} /> Mark all conversations as read
-                  </button>}
-                  <div className="my-1 h-px bg-line" />
-                  <button
-                    type="button"
-                    className="menu-item"
-                    onClick={() => {
-                      setTheme(dark ? "light" : "dark");
-                    }}
-                  >
-                    {dark ? <Moon size={15} /> : <Sun size={15} />}
-                    <span className="flex-1">Dark theme</span>
-                    <span className="text-xs text-muted">{dark ? "on" : "off"}</span>
-                  </button>
-                  {user?.isAdmin && <button type="button" className="menu-item" onClick={() => {
-                    setProfileMenu(false);
-                    onOpenModeration();
-                  }}><ShieldCheck size={15} /> Moderation</button>}
-                  <button
-                    type="button"
-                    className="menu-item"
-                    onClick={() => {
-                      setProfileMenu(false);
-                      onOpenSettings();
-                    }}
-                  >
-                    <Settings size={15} />
-                    <span className="flex-1">Settings</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="menu-item"
-                    onClick={() => {
-                      setProfileMenu(false);
-                      onOpenShortcuts?.();
-                    }}
-                  >
-                    <Command size={15} />
-                    <span className="flex-1">Keyboard shortcuts</span>
-                    <span className="kbd">?</span>
-                  </button>
-                  <div className="my-1 h-px bg-line" />
-                  <button type="button" className="menu-item" onClick={copyMyLink}>
-                    <Link2 size={15} aria-hidden="true" /> Copy profile link
-                  </button>
-                  <button
-                    type="button"
-                    className="menu-item text-danger hover:bg-danger/10"
-                    onClick={logout}
-                  >
-                    <LogOut size={15} />
-                    Sign out
-                  </button>
+                <div ref={profileMenuRef} role="group" aria-label={profileTools ? "Workspace tools" : "Account actions"}
+                  className="menu account-popover absolute bottom-[calc(100%+6px)] left-0 z-50 w-full max-w-[16rem] max-h-[min(70vh,25rem)] overflow-y-auto animate-pop-in">
+                  {profileTools ? <>
+                    <button type="button" className="account-menu-item text-muted" onClick={() => setProfileTools(false)} aria-label="Back to account menu">
+                      <ArrowLeft size={16} /> Workspace tools
+                    </button>
+                    <div className="my-1 h-px bg-line" />
+                    <button type="button" className="account-menu-item" onClick={() => { setProfileMenu(false); onOpenDigest(); }}><BookOpenCheck size={16} /> Catch up</button>
+                    <button type="button" className="account-menu-item" onClick={() => { setProfileMenu(false); onOpenFollowUps(); }}><NotebookPen size={16} /> Follow-ups</button>
+                    <button type="button" className="account-menu-item" onClick={() => { setProfileMenu(false); onOpenWorkspaceSearch(); }}><Search size={16} /> Search workspace</button>
+                    {noChats && <button type="button" className="account-menu-item" onClick={() => { setProfileMenu(false); setShowArchived(true); setTab("all"); }}><Archive size={16} /> Archived conversations</button>}
+                    {totalUnread > 0 && <button type="button" className="account-menu-item" onClick={() => { setProfileMenu(false); onMarkAllRead(); }}><CheckCheck size={16} /> Mark all as read</button>}
+                    <button type="button" className="account-menu-item" onClick={() => { setProfileMenu(false); onOpenShortcuts?.(); }}><Command size={16} /> Keyboard shortcuts</button>
+                  </> : <>
+                    <button type="button" className="account-menu-item" onClick={() => setProfileTools(true)}><LayoutGrid size={16} /><span className="flex-1">Workspace tools</span><ChevronRight size={14} className="text-muted" /></button>
+                    <button type="button" className="account-menu-item" onClick={() => { setProfileMenu(false); onOpenSettings(); }}><Settings size={16} /> Settings</button>
+                    {user?.isAdmin && <button type="button" className="account-menu-item" onClick={() => { setProfileMenu(false); onOpenModeration(); }}><ShieldCheck size={16} /> Moderation</button>}
+                    <button type="button" className="account-menu-item" onClick={copyMyLink}><Link2 size={16} aria-hidden="true" /> Copy profile link</button>
+                    <div className="my-1 h-px bg-line" />
+                    <button type="button" className="account-menu-item text-danger hover:bg-danger/10" onClick={logout}><LogOut size={16} /> Sign out</button>
+                  </>}
                 </div>
               </>
             )}

@@ -481,10 +481,7 @@ textarea {
 
 .landing-header,
 .landing-hero,
-.landing-workflow,
-.landing-steps,
 .landing-essentials,
-.landing-cta-wrap,
 .landing-footer {
   width: min(100% - 3rem, 78rem);
   margin-inline: auto;
@@ -525,10 +522,8 @@ textarea {
 .landing-cta-secondary { @apply min-h-11 px-4; }
 #workspace-preview { width: min(100%, 70rem); scroll-margin-top: 5rem; }
 
-.landing-hero-actions svg,
-.landing-cta-actions svg { transition: transform 180ms ease; }
-.landing-hero-actions .btn-primary:hover svg,
-.landing-cta-actions .btn-primary:hover svg { transform: translateX(3px); }
+.landing-hero-actions svg { transition: transform 180ms ease; }
+.landing-hero-actions .btn-primary:hover svg { transform: translateX(3px); }
 .landing-hero-actions .btn-ghost:hover svg { transform: translateY(2px); }
 
 .landing-workspace {
@@ -998,110 +993,7 @@ textarea {
 .landing-caption-dot[data-view="decisions"] { background: #7a88e0; }
 .landing-workspace-caption { display: block; }
 
-.landing-section-head { max-width: 44rem; }
-.landing-section-kicker {
-  display: inline-block;
-  margin-bottom: .55rem;
-  color: rgb(var(--accent-text));
-  font-size: .78rem;
-  font-weight: 650;
-  letter-spacing: .04em;
-  text-transform: uppercase;
-}
-.landing-section-head h2 {
-  font-family: "Inter", system-ui, sans-serif;
-  font-size: clamp(1.7rem, 3.2vw, 2.55rem);
-  font-weight: 660;
-  letter-spacing: -.038em;
-  line-height: 1.08;
-  text-wrap: balance;
-}
-.landing-section-head > p {
-  margin-top: .7rem;
-  max-width: 56ch;
-  color: rgb(var(--muted));
-  font-size: .98rem;
-  line-height: 1.6;
-}
-
-.landing-workflow,
-.landing-steps,
-.landing-essentials {
-  border-top: 1px solid rgb(var(--line) / .85);
-  scroll-margin-top: 4.75rem;
-  padding-block: clamp(2.8rem, 5vw, 4.4rem);
-}
-
-.landing-feature-grid {
-  @apply mt-7 grid gap-4 sm:grid-cols-2;
-}
-.landing-feature-card {
-  --card-accent: var(--hue-blue);
-  display: flex;
-  flex-direction: column;
-  gap: .55rem;
-  padding: 1.4rem 1.45rem;
-  border: 1px solid rgb(var(--line));
-  border-radius: 1rem;
-  background: rgb(var(--shell));
-  transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
-}
-.landing-feature-card:hover {
-  transform: translateY(-2px);
-  border-color: rgb(var(--card-accent) / .42);
-  box-shadow: 0 14px 32px -20px rgb(var(--shadow-color) / .45);
-}
-.landing-feature-card[data-tone="teal"] { --card-accent: var(--hue-teal); }
-.landing-feature-card[data-tone="clay"] { --card-accent: var(--hue-clay); }
-.landing-feature-card[data-tone="blue"] { --card-accent: var(--hue-blue); }
-.landing-feature-card[data-tone="lilac"] { --card-accent: var(--hue-lilac); }
-.landing-feature-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: .75rem;
-  margin-bottom: .35rem;
-}
-.landing-step-icon {
-  @apply grid size-10 shrink-0 place-items-center rounded-xl;
-  color: rgb(var(--card-accent));
-  background: rgb(var(--card-accent) / .13);
-  border: 1px solid rgb(var(--card-accent) / .24);
-}
-.landing-feature-tag {
-  padding: .2rem .58rem;
-  border-radius: 999px;
-  border: 1px solid rgb(var(--card-accent) / .22);
-  background: rgb(var(--card-accent) / .08);
-  color: rgb(var(--card-accent));
-  font-size: .72rem;
-  font-weight: 600;
-}
-.landing-feature-card h3 { @apply text-base font-semibold tracking-tight text-ink; }
-.landing-feature-card p { @apply text-sm leading-relaxed text-muted; max-width: 48ch; }
-
-.landing-steps-grid {
-  @apply mt-7 grid gap-4 md:grid-cols-3;
-}
-.landing-step-card {
-  display: flex;
-  flex-direction: column;
-  gap: .45rem;
-  padding: 1.35rem 1.4rem;
-  border: 1px solid rgb(var(--line));
-  border-radius: 1rem;
-  background: rgb(var(--panel) / .65);
-}
-.landing-step-number {
-  font-family: "Cascadia Mono", ui-monospace, monospace;
-  font-size: .8rem;
-  font-weight: 650;
-  letter-spacing: .04em;
-  color: rgb(var(--accent-text));
-  margin-bottom: .25rem;
-}
-.landing-step-card h3 { @apply text-base font-semibold tracking-tight text-ink; }
-.landing-step-card p { @apply text-sm leading-relaxed text-muted; }
+.landing-essentials { border-top: 1px solid rgb(var(--line) / .85); padding-block: 1.6rem; }
 
 .landing-essentials-grid {
   @apply mt-7 grid gap-3 sm:grid-cols-2 lg:grid-cols-3;
@@ -1122,51 +1014,9 @@ textarea {
 .landing-essential-item h3 { @apply text-sm font-semibold text-ink; }
 .landing-essential-item p { @apply mt-0.5 text-[13px] leading-relaxed text-muted; }
 
-.landing-cta-wrap {
-  padding-block: .6rem clamp(2.8rem, 5vw, 4.4rem);
-}
-.landing-cta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1.5rem 2rem;
-  padding: clamp(1.6rem, 3.6vw, 2.5rem);
-  border: 1px solid rgb(var(--accent) / .28);
-  border-radius: 1.2rem;
-  background: rgb(var(--shell));
-  box-shadow: 0 18px 42px -24px rgb(var(--shadow-color) / .38);
-}
-.landing-cta h2 {
-  font-family: "Inter", system-ui, sans-serif;
-  font-size: clamp(1.45rem, 2.7vw, 2rem);
-  font-weight: 660;
-  letter-spacing: -.035em;
-  line-height: 1.12;
-}
-.landing-cta p {
-  margin-top: .45rem;
-  max-width: 46ch;
-  color: rgb(var(--muted));
-  font-size: .95rem;
-}
-.landing-cta-actions { @apply flex flex-wrap items-center gap-3; }
-
 .landing-footer {
   @apply flex flex-wrap items-center justify-between gap-4 border-t border-line py-6 text-sm text-muted;
 }
-.landing-footer-brand {
-  display: flex;
-  flex-direction: column;
-  gap: .35rem;
-}
-.landing-footer-links {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: .25rem 1.25rem;
-}
-
 @keyframes landing-enter {
   from { opacity: 0; transform: translateY(12px); }
   to { opacity: 1; transform: translateY(0); }
@@ -1176,24 +1026,10 @@ textarea {
   .landing-hero-copy { animation: landing-enter 440ms ease-out both; }
   .landing-workspace { animation: landing-enter 560ms 95ms ease-out both; }
   .landing-workspace-caption { animation: landing-enter 320ms ease-out both; }
-  .landing-workflow[data-entered="true"] li,
-  .landing-steps[data-entered="true"] li,
-  .landing-essentials[data-entered="true"] li { animation: landing-enter 440ms ease-out backwards; }
-  .landing-workflow[data-entered="true"] li:nth-child(2),
-  .landing-steps[data-entered="true"] li:nth-child(2),
-  .landing-essentials[data-entered="true"] li:nth-child(2) { animation-delay: 55ms; }
-  .landing-workflow[data-entered="true"] li:nth-child(3),
-  .landing-steps[data-entered="true"] li:nth-child(3),
-  .landing-essentials[data-entered="true"] li:nth-child(3) { animation-delay: 110ms; }
-  .landing-workflow[data-entered="true"] li:nth-child(4),
-  .landing-essentials[data-entered="true"] li:nth-child(4) { animation-delay: 150ms; }
-  .landing-essentials[data-entered="true"] li:nth-child(5) { animation-delay: 190ms; }
-  .landing-essentials[data-entered="true"] li:nth-child(6) { animation-delay: 230ms; }
+
 }
 @media (prefers-reduced-motion: reduce) {
   .landing-hero-actions svg,
-  .landing-cta-actions svg,
-  .landing-feature-card,
   .landing-mock-reading,
   .landing-mock-msg,
   .landing-mock-decision { transition: none; }
@@ -1211,11 +1047,8 @@ textarea {
 @media (max-width: 580px) {
   .landing-header,
   .landing-hero,
-  .landing-workflow,
-  .landing-steps,
   .landing-essentials,
-  .landing-cta-wrap,
-  .landing-footer { width: calc(100% - 2rem); }
+    .landing-footer { width: calc(100% - 2rem); }
   .landing-header .btn-primary { min-height: 36px; padding-inline: .75rem; font-size: .8rem; }
   .landing-header .wordmark { font-size: .95rem; }
   .landing-workspace-toolbar { padding: .45rem .55rem; }
@@ -1656,3 +1489,18 @@ textarea {
     scroll-behavior: auto !important;
   }
 }
+
+/* Compact account actions and landing footer. */
+.account-popover { padding: .35rem; }
+.account-menu-item {
+  @apply flex min-h-9 w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13px] font-medium text-ink hover:bg-hover;
+}
+.account-menu-item svg { flex: none; color: rgb(var(--muted)); }
+.account-menu-item.text-muted { color: rgb(var(--muted)); }
+.account-menu-item.text-danger { color: rgb(var(--danger)); }
+.account-menu-item.text-danger svg { color: rgb(var(--danger)); }
+.landing-trust-strip .landing-essentials-grid { margin-top: 0; gap: 0; }
+.landing-trust-strip .landing-essential-item { background: transparent; border: 0; border-radius: 0; }
+.landing-trust-strip .landing-essential-icon { background: transparent; }
+.landing-footer-simple { padding-block: 1rem; font-size: .8rem; }
+.landing-footer-simple .landing-nav-link { font-size: .8rem; }

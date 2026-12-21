@@ -393,6 +393,8 @@ test("the landing page links to signup and shows each real loading stage", async
     await expect(preview).toBeVisible();
     await expect(preview).toHaveAttribute("data-view", "overview");
     await expect(page.getByRole("link", { name: "Try the demo" })).toHaveCount(0);
+    await expect(page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "How it works" })).toHaveCount(0);
+    await expect(page.getByRole("contentinfo").getByRole("link", { name: "Source code" })).toHaveAttribute("href", "https://github.com/abhi-2667/catch-up");
     await expect(workspace.getByRole("button", { name: "Inbox" })).toHaveAttribute("aria-pressed", "true");
     await workspace.getByRole("button", { name: "Reading spot" }).click();
     await expect(workspace.getByRole("button", { name: "Reading spot" })).toHaveAttribute("aria-pressed", "true");
@@ -437,6 +439,19 @@ test("the landing page links to signup and shows each real loading stage", async
     }
     await expect(page.getByRole("heading", { name: "Inbox", exact: true })).toBeVisible();
     await expect(mobileList).toHaveAttribute("aria-busy", "false");
+    await page.getByRole("button", { name: "Open account menu" }).click();
+    const accountMenu = page.getByRole("group", { name: "Account actions" });
+    await expect(accountMenu.getByRole("button")).toHaveCount(4);
+    await accountMenu.getByRole("button", { name: "Workspace tools" }).click();
+    const tools = page.getByRole("group", { name: "Workspace tools" });
+    await expect(tools.getByRole("button", { name: "Catch up" })).toBeVisible();
+    await tools.getByRole("button", { name: "Back to account menu" }).click();
+    await expect(accountMenu).toBeVisible();
+    await accountMenu.getByRole("button", { name: "Workspace tools" }).click();
+    await tools.getByRole("button", { name: "Archived conversations" }).click();
+    await expect(page.getByRole("combobox", { name: "Filter conversations" })).toHaveValue("archived");
+    await expect(mobileList.getByText("Nothing archived")).toBeVisible();
+    await page.getByRole("combobox", { name: "Filter conversations" }).selectOption("all");
 
     const loginPage = await signin.newPage();
     await loginPage.goto("/");

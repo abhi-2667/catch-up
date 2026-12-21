@@ -1396,7 +1396,6 @@ function Shell() {
           onToggleMute={handleToggleMute}
           onToggleArchive={handleToggleArchive}
           presence={presence}
-          connected={connected}
           typingByChannel={typingByChannel}
           onOpenSettings={openSettings}
           onOpenFollowUps={() => openFollowUps()}

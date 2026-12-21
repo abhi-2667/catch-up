@@ -1,21 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowDown, ArrowRight, ArrowUpRight, AtSign, BookOpenCheck, Check, CheckCheck, ChevronDown, ChevronRight, ChevronsUpDown, Crown, Flag, LayoutPanelTop, LockKeyhole, MessageCircle, Moon, NotebookPen, Paperclip, Pencil, Search, Send, Settings2, ShieldCheck, Sun, Users, WifiOff } from "lucide-react";
+import { ArrowDown, ArrowRight, ArrowUpRight, AtSign, BookOpenCheck, Check, CheckCheck, ChevronDown, ChevronRight, ChevronsUpDown, Crown, Flag, LayoutPanelTop, LockKeyhole, MessageCircle, Moon, NotebookPen, Paperclip, Pencil, Search, Send, Settings2, ShieldCheck, Sun, WifiOff } from "lucide-react";
 import Brand from "./Brand.jsx";
 import { isDark, setTheme } from "../lib/theme.js";
-
-const features = [
-  { icon: Flag, tone: "blue", title: "Make decisions accountable", description: "Group leads turn important messages into decisions, assign a member and set a deadline. The assigned person publishes the outcome for everyone." },
-  { icon: Crown, tone: "lilac", title: "Reach the right person privately", description: "Contact a current group lead from the group overview. Sensitive questions continue in a separate direct conversation." },
-  { icon: NotebookPen, tone: "clay", title: "Keep your own commitments", description: "Save a message as a private follow-up, choose a reminder and return to its original context when it is due." },
-  { icon: BookOpenCheck, tone: "teal", title: "Resume exactly where you stopped", description: "Save a reading spot and return to the marked message. Your inbox shows unread conversations and what needs attention." },
-];
-
-const steps = [
-  { icon: Users, title: "Discuss with the group", description: "Create a group by inviting people with their exact @usernames. Share ideas, replies and files in the conversation." },
-  { icon: Flag, title: "Assign a decision", description: "A group lead marks an important message, chooses an owner and adds a deadline. The assignment appears in the owner's inbox." },
-  { icon: Check, title: "Publish the outcome", description: "The assigned member records what was decided. Everyone in the group can revisit the outcome from the shared decision list." },
-];
 
 const essentials = [
   { icon: WifiOff, title: "Offline outbox", description: "Queued messages and attachments survive refreshes and retry on reconnect." },
@@ -164,10 +151,6 @@ function WorkspacePreview() {
 export default function LandingPage({ signedIn = false }) {
   const destination = signedIn ? "/" : "/signup";
   const action = signedIn ? "Open inbox" : "Create account";
-  const shell = useRef(null);
-  const workflow = useRef(null);
-  const stepsSection = useRef(null);
-  const essentialsSection = useRef(null);
   const [dark, setDark] = useState(() => isDark());
 
   useEffect(() => {
@@ -176,33 +159,16 @@ export default function LandingPage({ signedIn = false }) {
     return () => window.removeEventListener("hearth:theme", syncTheme);
   }, []);
 
-  useEffect(() => {
-    const targets = [workflow.current, stepsSection.current, essentialsSection.current].filter(Boolean);
-    if (!targets.length || !("IntersectionObserver" in window) ||
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const observer = new IntersectionObserver((entries) => {
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        entry.target.dataset.entered = "true";
-        observer.unobserve(entry.target);
-      }
-    }, { root: shell.current, threshold: 0.14 });
-    for (const target of targets) observer.observe(target);
-    return () => observer.disconnect();
-  }, []);
-
   function toggleTheme() {
     setDark(setTheme(!dark));
   }
 
   return (
-    <div className="landing-shell" ref={shell}>
+    <div className="landing-shell">
       <header className="landing-nav-bar">
         <div className="landing-header">
           <Link to={signedIn ? "/welcome" : "/"} aria-label="Catch Up home"><Brand /></Link>
           <nav aria-label="Main navigation" className="flex items-center gap-2 sm:gap-4">
-            <a href="#features" className="landing-nav-link hidden md:inline-flex">Features</a>
-            <a href="#workflow" className="landing-nav-link hidden md:inline-flex">How it works</a>
             <button
               type="button"
               onClick={toggleTheme}
@@ -221,7 +187,7 @@ export default function LandingPage({ signedIn = false }) {
         <section className="landing-hero" aria-labelledby="landing-title">
           <div className="landing-hero-copy">
             <h1 id="landing-title">Group chat that <span>keeps work moving.</span></h1>
-            <p>Catch Up brings unread conversations, personal follow-ups and shared decisions together. Give every decision an owner, reach your group lead privately, and pick up where you left off.</p>
+            <p>Keep group decisions, private follow-ups and unread conversations together, with a clear place for everything that needs your attention.</p>
             <div className="landing-hero-actions">
               <Link to={destination} className="btn-primary landing-cta-primary">
                 {action}
@@ -237,43 +203,7 @@ export default function LandingPage({ signedIn = false }) {
           <div id="workspace-preview"><WorkspacePreview /></div>
         </section>
 
-        <section ref={workflow} id="features" className="landing-workflow" aria-labelledby="workflow-title">
-          <div className="landing-section-head">
-            <h2 id="workflow-title">Every conversation has a next step.</h2>
-            <p>Keep personal reminders private and make shared decisions easy for the whole group to find.</p>
-          </div>
-          <ul className="landing-feature-grid">
-            {features.map(({ icon: Icon, tone, title, description }) => (
-              <li key={title} className="landing-feature-card" data-tone={tone}>
-                <div className="landing-feature-top">
-                  <span className="landing-step-icon"><Icon size={19} aria-hidden="true" /></span>
-                </div>
-                <h3>{title}</h3>
-                <p>{description}</p>
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        <section ref={stepsSection} id="workflow" className="landing-steps" aria-labelledby="steps-title">
-          <div className="landing-section-head">
-            <h2 id="steps-title">From discussion to a shared decision.</h2>
-          </div>
-          <ol className="landing-steps-grid">
-            {steps.map(({ icon: Icon, title, description }) => (
-              <li key={title} className="landing-step-card">
-                <span className="landing-step-icon"><Icon size={20} aria-hidden="true" /></span>
-                <h3>{title}</h3>
-                <p>{description}</p>
-              </li>
-            ))}
-          </ol>
-        </section>
-
-        <section ref={essentialsSection} className="landing-essentials" aria-labelledby="essentials-title">
-          <div className="landing-section-head">
-            <h2 id="essentials-title">Reliable by design.</h2>
-          </div>
+        <section className="landing-essentials landing-trust-strip" aria-label="Privacy and reliability">
           <ul className="landing-essentials-grid">
             {essentials.map(({ icon: Icon, title, description }) => (
               <li key={title} className="landing-essential-item">
@@ -287,35 +217,11 @@ export default function LandingPage({ signedIn = false }) {
           </ul>
         </section>
 
-        <section className="landing-cta-wrap" aria-labelledby="landing-cta-title">
-          <div className="landing-cta">
-            <div>
-              <h2 id="landing-cta-title">Bring your group to Catch Up.</h2>
-              <p>Create an account, invite people by username and start your first conversation.</p>
-            </div>
-            <div className="landing-cta-actions">
-              <Link to={destination} className="btn-primary landing-cta-primary">
-                {action}
-                <ArrowRight size={16} aria-hidden="true" />
-              </Link>
-              {!signedIn && <Link to="/signin" className="btn-ghost">Sign in</Link>}
-            </div>
-          </div>
-        </section>
       </main>
 
-      <footer className="landing-footer">
-        <div className="landing-footer-brand">
-          <Brand />
-          <p>Find people by their exact @username or share your profile link.</p>
-        </div>
-        <div className="landing-footer-links">
-          <a href="#features" className="landing-nav-link">Features</a>
-          <a href="#workflow" className="landing-nav-link">How it works</a>
-          <Link to={signedIn ? "/" : "/signin"} className="landing-nav-link">
-            {signedIn ? "Open inbox" : "Sign in"}
-          </Link>
-        </div>
+      <footer className="landing-footer landing-footer-simple">
+        <p>© {new Date().getFullYear()} Catch Up</p>
+        <a href="https://github.com/abhi-2667/catch-up" target="_blank" rel="noreferrer" className="landing-nav-link">Source code <ArrowUpRight size={14} aria-hidden="true" /></a>
       </footer>
     </div>
   );
