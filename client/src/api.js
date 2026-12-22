@@ -92,9 +92,11 @@ export const api = {
     if (throughSequence !== undefined) p.set("throughSequence", String(throughSequence));
     return req(`/api/messages/${channelId}?${p}`);
   },
-  searchMessages: (q, { channelId, limit = 30, signal } = {}) => {
+  searchMessages: (q, { channelId, limit = 30, before, beforeId, signal } = {}) => {
     const p = new URLSearchParams({ q, limit: String(limit) });
     if (channelId) p.set("channelId", channelId);
+    if (before) p.set("before", before);
+    if (beforeId) p.set("beforeId", beforeId);
     return req(`/api/messages/search?${p}`, { signal });
   },
   markRead: (channelId) => req(`/api/messages/${channelId}/read`, { method: "POST" }),

@@ -106,9 +106,14 @@ export default function Sidebar({
   const [msgSearching, setMsgSearching] = useState(false);
   const [msgSearchError, setMsgSearchError] = useState(false);
   const [msgSearchAttempt, setMsgSearchAttempt] = useState(0);
+  const [msgHasMore, setMsgHasMore] = useState(false);
+  const [msgNextCursor, setMsgNextCursor] = useState(null);
+  const [msgLoadingMore, setMsgLoadingMore] = useState(false);
+  const msgQueryRef = useRef("");
   const [ctxMenu, setCtxMenu] = useState(null);
   const [showArchived, setShowArchived] = useState(false);
   const queryText = query.trim().slice(0, 120);
+  msgQueryRef.current = queryText;
   const scoped = showArchived || tab !== "all" || !!queryText;
   const scopedInbox = useScopedInbox({
     enabled: scoped && channelsLoaded, view: showArchived ? "archived" : tab, q: queryText,
@@ -155,7 +160,7 @@ export default function Sidebar({
 
   const [, setNow] = useState(0);
   useEffect(() => {
-    const t = setInterval(() => setNow((x) => x + 1), 30000);
+    const t = setInterval(() => { if (!document.hidden) setNow((x) => x + 1); }, 30000);
     return () => clearInterval(t);
   }, []);
 
@@ -185,6 +190,9 @@ export default function Sidebar({
     const q = query.trim();
     setMsgSearchError(false);
     setMsgResults([]);
+    setMsgHasMore(false);
+    setMsgNextCursor(null);
+    setMsgLoadingMore(false);
     if (q.length < 2) {
       setMsgSearching(false);
       return;
@@ -193,8 +201,12 @@ export default function Sidebar({
     setMsgSearching(true);
     const t = setTimeout(async () => {
       try {
-        const { results } = await api.searchMessages(q, { limit: 15 });
-        if (!cancelled) setMsgResults(results);
+        const { results, hasMore, nextCursor } = await api.searchMessages(q, { limit: 15 });
+        if (!cancelled) {
+          setMsgResults(results);
+          setMsgHasMore(!!hasMore);
+          setMsgNextCursor(nextCursor ?? null);
+        }
       } catch {
         if (!cancelled) setMsgSearchError(true);
       } finally {
@@ -206,6 +218,30 @@ export default function Sidebar({
       clearTimeout(t);
     };
   }, [query, msgSearchAttempt]);
+
+  async function loadMoreMessages() {
+    const q = queryText;
+    if (q.length < 2 || !msgNextCursor || msgLoadingMore) return;
+    setMsgLoadingMore(true);
+    try {
+      const { results, hasMore, nextCursor } = await api.searchMessages(q, {
+        limit: 15,
+        before: msgNextCursor.before,
+        beforeId: msgNextCursor.beforeId,
+      });
+      if (msgQueryRef.current !== q) return;
+      setMsgResults((prev) => {
+        const seen = new Set(prev.map((m) => m.id));
+        return [...prev, ...results.filter((m) => !seen.has(m.id))];
+      });
+      setMsgHasMore(!!hasMore);
+      setMsgNextCursor(nextCursor ?? null);
+    } catch {
+      if (msgQueryRef.current === q) setMsgSearchError(true);
+    } finally {
+      if (msgQueryRef.current === q) setMsgLoadingMore(false);
+    }
+  }
 
   useEffect(() => {
     if (!ctxMenu) return;
@@ -385,6 +421,16 @@ export default function Sidebar({
               </button>
             );
           })}
+          {msgHasMore && (
+            <button
+              type="button"
+              onClick={loadMoreMessages}
+              disabled={msgLoadingMore}
+              className="mb-2 mt-1 w-full rounded-lg px-2 py-2 text-center text-xs font-medium text-accent-text transition-colors hover:bg-hover disabled:opacity-60"
+            >
+              {msgLoadingMore ? "Loading more…" : "Load more messages"}
+            </button>
+          )}
         </div>
       )}
 

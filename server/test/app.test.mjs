@@ -308,6 +308,56 @@ test("search: scoped to my memberships", async () => {
   assert.ok(userA.id && userC.id);
 });
 
+test("search: cursor pagination returns every match exactly once", async () => {
+  const { token, user: userA } = await signup(`t_searchpage_${stamp()}`);
+  const { user: userB } = await signup(`t_searchpageb_${stamp()}`);
+  const { channel } = await api("/api/channels/dm", { method: "POST", body: { userId: userB.id }, token });
+  const s = await connect(token);
+  const needle = `paged-${stamp()}`;
+  for (let i = 0; i < 5; i++) {
+    await emitAck(s, "send_message", { channelId: channel.id, content: `${needle} item ${i}`, clientId: `pg${i}` });
+  }
+  const seen = new Set();
+  let cursor = null;
+  let pages = 0;
+  for (;;) {
+    const params = new URLSearchParams({ q: needle, limit: "2" });
+    if (cursor) {
+      params.set("before", cursor.before);
+      params.set("beforeId", cursor.beforeId);
+    }
+    const page = await api(`/api/messages/search?${params}`, { token });
+    for (const result of page.results) {
+      assert.equal(seen.has(result.id), false, "a match must not repeat across pages");
+      seen.add(result.id);
+    }
+    pages += 1;
+    if (!page.hasMore) {
+      assert.equal(page.nextCursor, null);
+      break;
+    }
+    assert.ok(page.nextCursor?.before && page.nextCursor?.beforeId);
+    cursor = page.nextCursor;
+  }
+  assert.equal(seen.size, 5);
+  assert.equal(pages, 3);
+  s.close();
+  assert.ok(userA.id && userB.id);
+});
+
+test("auth: tokens without a session id are rejected", async () => {
+  const jwt = require("jsonwebtoken");
+  const legacy = jwt.sign(
+    { id: "00000000-0000-0000-0000-000000000000", username: "legacy" },
+    process.env.JWT_SECRET,
+    { expiresIn: "1h" }
+  );
+  const res = await fetch(`${base}/api/channels`, {
+    headers: { Authorization: `Bearer ${legacy}` },
+  });
+  assert.equal(res.status, 401);
+});
+
 test("unread: firstUnreadId marks the oldest, read-all clears every badge", async () => {
   const { token: tokA, user: userA } = await signup(`t_unread_${stamp()}`);
   const { token: tokB, user: userB } = await signup(`t_unreadb_${stamp()}`);

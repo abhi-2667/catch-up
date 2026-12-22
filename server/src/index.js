@@ -51,6 +51,28 @@ app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
 app.use(cors({ origin: CLIENT_URL, credentials: true }));
 app.use(express.json({ limit: "1mb" }));
 
+// Structured request log for API/uploads traffic (never logs query strings,
+// headers, or bodies, so tokens and message content stay out of logs).
+// Disable with LOG_REQUESTS=0 in noisy local environments.
+if (process.env.NODE_ENV !== "test" && process.env.LOG_REQUESTS !== "0") {
+  app.use((req, res, next) => {
+    if (!req.path.startsWith("/api") && !req.path.startsWith("/uploads")) return next();
+    const started = process.hrtime.bigint();
+    res.on("finish", () => {
+      const ms = Number(process.hrtime.bigint() - started) / 1e6;
+      process.stdout.write(JSON.stringify({
+        level: "info",
+        msg: "request",
+        method: req.method,
+        path: req.originalUrl.split("?")[0],
+        status: res.statusCode,
+        ms: Math.round(ms),
+      }) + "\n");
+    });
+    next();
+  });
+}
+
 // brute-force / spam guards (per-IP; generous enough for real use)
 const authLimiter = rateLimit({
   windowMs: 60_000,
@@ -186,7 +208,12 @@ app.use((err, _req, res, next) => {
   if (err?.type === "entity.too.large") {
     return res.status(413).json({ error: "Request body too large." });
   }
-  console.error("unhandled request error", err);
+  console.error("unhandled request error", {
+    method: _req.method,
+    path: _req.originalUrl?.split("?")[0],
+    message: err?.message,
+    stack: err?.stack,
+  });
   res.status(500).json({ error: "Something went wrong." });
 });
 

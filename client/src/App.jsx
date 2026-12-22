@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { BrowserRouter, Navigate, Routes, Route, useLocation, useNavigate, useParams } from "react-router-dom";
 import { Bell } from "lucide-react";
 import { useAuth } from "./context/AuthContext.jsx";
@@ -9,20 +9,31 @@ import { emitAck } from "./emitAck.js";
 import { reconcileMessages } from "./lib/messageDelivery";
 import { useOutbox } from "./lib/useOutbox.js";
 import { useInboxOverview } from "./lib/useInboxOverview.js";
+import { useSocketEvents } from "./lib/useSocketEvents.js";
 import AuthPage from "./components/AuthPage.jsx";
 import AccountEmailPage from "./components/AccountEmailPage.jsx";
-import LandingPage from "./components/LandingPage.jsx";
 import PeopleDialog from "./components/PeopleDialog.jsx";
 import Brand, { PRODUCT_NAME } from "./components/Brand.jsx";
 import Sidebar from "./components/Sidebar.jsx";
 import InboxHome from "./components/InboxHome.jsx";
 import CatchUpDigest from "./components/CatchUpDigest.jsx";
-import ModerationDashboard from "./components/ModerationDashboard.jsx";
 import ReportMessageDialog from "./components/ReportMessageDialog.jsx";
 import ChatView from "./components/ChatView.jsx";
 import Lightbox from "./components/Lightbox.jsx";
-import SettingsModal from "./components/SettingsModal.jsx";
 import FollowUps from "./components/FollowUps.jsx";
+
+// Rarely visited screens are split out of the initial workspace bundle.
+const LandingPage = lazy(() => import("./components/LandingPage.jsx"));
+const ModerationDashboard = lazy(() => import("./components/ModerationDashboard.jsx"));
+const SettingsModal = lazy(() => import("./components/SettingsModal.jsx"));
+
+function ScreenLoading() {
+  return (
+    <main className="grid h-full place-items-center bg-app p-5" role="status" aria-live="polite">
+      <p className="text-sm text-muted">Loading…</p>
+    </main>
+  );
+}
 import CommandPalette, { rememberRecent } from "./components/CommandPalette.jsx";
 import UserProfileCard from "./components/UserProfileCard.jsx";
 import ShortcutsDialog from "./components/ShortcutsDialog.jsx";
@@ -125,6 +136,9 @@ function Shell() {
     if (!user?.id) return;
     let request;
     function load() {
+      // don't poll due reminders while the tab is hidden — focus or becoming
+      // visible again catches up immediately.
+      if (document.hidden) return;
       request?.abort();
       const controller = new AbortController();
       request = controller;
@@ -135,10 +149,12 @@ function Shell() {
     load();
     const timer = window.setInterval(load, 15_000);
     window.addEventListener("focus", load);
+    document.addEventListener("visibilitychange", load);
     return () => {
       request?.abort();
       window.clearInterval(timer);
       window.removeEventListener("focus", load);
+      document.removeEventListener("visibilitychange", load);
     };
   }, [user?.id, reminderVersion, connected]);
   useEffect(() => {
@@ -482,333 +498,26 @@ function Shell() {
     }));
   }, []);
 
-  // socket event wiring
-  useEffect(() => {
-    if (!socket) return;
-
-    const onMessage = (msg) => {
-      const mine = msg.senderId === user?.id;
-      const cursor = deliveryCursors.current.get(msg.channelId);
-      if (cursor && msg.sequence > (cursor.sequence ?? 0)) {
-        cursor.received.add(msg.sequence);
-        if (cursor.sequence !== null) {
-          while (cursor.received.delete(cursor.sequence + 1)) cursor.sequence += 1;
-          if (cursor.received.size && msg.channelId === activeIdRef.current) scheduleMessageSync.current?.();
-        }
-      }
-      // The list update is idempotent, but every side effect below (badge,
-      // sound, notification, mark-read) must run only on FIRST delivery —
-      // a duplicate packet would otherwise double all of them.
-      const firstDelivery = !msg.id || !seenIdsRef.current.has(msg.id);
-      if (msg.id) {
-        seenIdsRef.current.add(msg.id);
-        // bound the set: keep the most recent ids (insertion order ≈ recency)
-        if (seenIdsRef.current.size > 5000) {
-          seenIdsRef.current = new Set([...seenIdsRef.current].slice(-2500));
-        }
-      }
-      setMessagesByChannel((prev) => ({
-        ...prev,
-        [msg.channelId]: reconcileMessages(prev[msg.channelId] ?? [], [msg]),
-      }));
-      if (!firstDelivery) return;
-      const chan = channelsRef.current.find((c) => c.id === msg.channelId);
-      const details = chan ? null : fetchChannel(msg.channelId).catch(() => null);
-      setChannels((prev) =>
-        prev.map((c) => {
-          if (c.id !== msg.channelId) return c;
-          const isActive = activeIdRef.current === c.id;
-          return {
-            ...c,
-            lastMessage: (c.lastMessage?.sequence ?? 0) > (msg.sequence ?? 0) ? c.lastMessage : msg,
-            latestSequence: Math.max(c.latestSequence ?? 0, msg.sequence ?? 0),
-            unread: isActive || mine ? c.unread : (c.unread ?? 0) + 1,
-          };
-        })
-      );
-      // An older chat may not have loaded yet. Resolve its mute preference
-      // before playing a sound or showing a desktop notification.
-      function notify(channel) {
-        if (!channel || channel.muted) return;
-        playReceive();
-        // background ping when the tab is hidden and notifications are on
-        try {
-          if (
-            document.hidden &&
-            localStorage.getItem("hearth.notify") === "1" &&
-            "Notification" in window &&
-            Notification.permission === "granted"
-          ) {
-            const body = msg.content || (msg.attachment ? `Sent ${msg.attachment.name}` : "New message");
-            new Notification(msg.sender?.username ?? PRODUCT_NAME, { body: body.slice(0, 120) });
-          }
-        } catch {}
-      }
-      if (!mine) {
-        if (details) void details.then(notify);
-        else notify(chan);
-      }
-      // sender stopped typing the moment their message lands (WhatsApp-like)
-      setTypingByChannel((prev) => {
-        const cur = prev[msg.channelId];
-        if (!cur?.length) return prev;
-        return { ...prev, [msg.channelId]: cur.filter((n) => n !== msg.sender?.username) };
-      });
-      // if it's the open room and not mine, mark read immediately
-      // (the REST call broadcasts messages_read itself — no socket emit)
-      if (activeIdRef.current === msg.channelId && msg.senderId !== user?.id) {
-        api.markRead(msg.channelId).catch(() => {});
-      }
-    };
-
-    // @mention ping (separate personal-room event): always bump the badge,
-    // but only alert when the room is muted — unmuted chats already made
-    // noise via receive_message. A mention cutting through mute is the
-    // entire point of the feature.
-    const onMention = ({ message, channelId: cid } = {}) => {
-      if (!message || !cid || message.senderId === user?.id) return;
-      setChannels((prev) => prev.map((c) => (c.id === cid ? { ...c, mentions: (c.mentions ?? 0) + 1 } : c)));
-      const channel = channelsRef.current.find((c) => c.id === cid);
-      function notifyMention(details) {
-        if (!details?.muted) return;
-        playReceive();
-        try {
-          if (
-            document.hidden &&
-            localStorage.getItem("hearth.notify") === "1" &&
-            "Notification" in window &&
-            Notification.permission === "granted"
-          ) {
-            new Notification(`${message.sender?.username ?? "Someone"} mentioned you`, {
-              body: (message.content || "mentioned you").slice(0, 120),
-            });
-          }
-        } catch {}
-      }
-      if (channel) notifyMention(channel);
-      else fetchChannel(cid).then(notifyMention).catch(() => {});
-    };
-
-    // pin/unpin fan-out: bubble chips read message.pinnedAt, the sidebar
-    // glyph reads c.pins (both patched here); the open pins panel refetches
-    // itself — ChatView keeps its own listener for that
-    const onPin = ({ channelId: cid, messageId: mid, pinned, message, pins: count }) => {
-      if (!cid || !mid) return;
-      if (typeof count === "number") {
-        setChannels((prev) => prev.map((c) => (c.id === cid ? { ...c, pins: count } : c)));
-      }
-      setMessagesByChannel((prev) => {
-        if (!prev[cid]) return prev;
-        return {
-          ...prev,
-          [cid]: prev[cid].map((m) =>
-            m.id === mid
-              ? {
-                  ...m,
-                  pinnedAt: pinned ? message?.pinnedAt ?? new Date().toISOString() : null,
-                  pinnedById: pinned ? message?.pinnedById ?? null : null,
-                  pinner: pinned ? message?.pinner ?? m.pinner ?? null : null,
-                }
-              : m
-          ),
-        };
-      });
-    };
-
-    const onTyping = ({ channelId, username, typing, userId }) => {
-      if (userId === user?.id) return;
-      const key = `${channelId}:${username}`;
-      clearTimeout(typingTimersRef.current[key]);
-      setTypingByChannel((prev) => {
-        const set = new Set(prev[channelId] ?? []);
-        if (typing) set.add(username);
-        else set.delete(username);
-        return { ...prev, [channelId]: [...set] };
-      });
-      // safety net: never leave a stale "typing…" if typing_stop is lost
-      if (typing) {
-        typingTimersRef.current[key] = setTimeout(() => {
-          setTypingByChannel((prev) => ({
-            ...prev,
-            [channelId]: (prev[channelId] ?? []).filter((n) => n !== username),
-          }));
-        }, 5000);
-      } else {
-        delete typingTimersRef.current[key];
-      }
-    };
-
-    const onRead = ({ channelId, readAt, messageIds }) => {
-      const stamped = readAt ?? new Date().toISOString();
-      // messageIds = newly fully-read (seen by EVERYONE). Without it (legacy
-      // payload) fall back to all mine — the server always sends ids now.
-      const ids = Array.isArray(messageIds) ? new Set(messageIds) : null;
-      setMessagesByChannel((prev) => ({
-        ...prev,
-        [channelId]: (prev[channelId] ?? []).map((m) =>
-          m.senderId === user?.id && (!ids || ids.has(m.id))
-            ? { ...m, isRead: true, readAt: m.readAt ?? stamped }
-            : m
-        ),
-      }));
-      // keep the sidebar preview's "Seen …" fresh too — same all-read rule
-      setChannels((prev) =>
-        prev.map((c) =>
-          c.lastMessage?.senderId === user?.id &&
-          c.id === channelId &&
-          (!ids || ids.has(c.lastMessage.id))
-            ? { ...c, lastMessage: { ...c.lastMessage, isRead: true, readAt: c.lastMessage.readAt ?? stamped } }
-            : c
-        )
-      );
-    };
-
-    const onPresence = ({ userId, status, lastSeen }) => {
-      if (userId) setPresence((previous) => ({ ...previous, [userId]: { status, lastSeen } }));
-    };
-
-    const onChannelNew = ({ channelId } = {}) => {
-      if (channelId) fetchChannel(channelId).catch(() => {});
-      else refreshChannels();
-      // newly added members never joined the room — join it now so live
-      // messages arrive without waiting for a reconnect
-      if (channelId && socket) socket.emit("join_room", channelId);
-    };
-
-    const onChannelUpdated = ({ channel, channelId } = {}) => {
-      const id = channel?.id ?? channelId;
-      if (id) fetchChannel(id).catch(() => {});
-      else refreshChannels();
-    };
-
-    const onChannelRemoved = ({ channelId } = {}) => {
-      if (!channelId) return;
-      socket.emit("leave_room", channelId);
-      if (activeIdRef.current === channelId) selectChannel(null);
-      setChannels((previous) => previous.filter((channel) => channel.id !== channelId));
-      setMessagesByChannel((prev) => {
-        if (!prev[channelId]) return prev;
-        const next = { ...prev };
-        delete next[channelId];
-        return next;
-      });
-      setTypingByChannel((prev) => {
-        if (!prev[channelId]) return prev;
-        const next = { ...prev };
-        delete next[channelId];
-        return next;
-      });
-      refreshChannels();
-    };
-
-    // Reconnect resync: anything that happened while we were offline
-    // (reads → "Seen", new DMs, presence flips) is pulled fresh, since
-    // live broadcasts emitted in that window never reach us.
-    let connectedBefore = socket.connected;
-    const onConnect = () => {
-      refreshChannels({ reset: connectedBefore });
-      connectedBefore = true;
-    };
-
-    const applyUpdated = (msg) => {
-      if (!msg?.id) return;
-      setMessagesByChannel((prev) => ({
-        ...prev,
-        [msg.channelId]: dedupeMessages(
-          (prev[msg.channelId] ?? []).map((m) => (m.id === msg.id ? { ...m, ...msg } : m))
-        ),
-      }));
-      setChannels((prev) =>
-        prev.map((c) =>
-          c.lastMessage?.id === msg.id ? { ...c, lastMessage: { ...c.lastMessage, ...msg } } : c
-        )
-      );
-    };
-
-    const onUpdated = (msg) => applyUpdated(msg);
-
-    const onDeleted = ({ id, channelId, message }) => {
-      setChannels((previous) => previous.map((channel) =>
-        channel.id === channelId && channel.readingPoint?.messageId === id
-          ? { ...channel, readingPoint: null }
-          : channel
-      ));
-      if (message) applyUpdated(message);
-      else {
-        setMessagesByChannel((prev) => ({
-          ...prev,
-          [channelId]: (prev[channelId] ?? []).map((m) =>
-            m.id === id ? { ...m, isDeleted: true, content: "" } : m
-          ),
-        }));
-      }
-    };
-
-    const onReaction = ({ messageId, channelId, reactions }) => {
-      if (!messageId) return;
-      setMessagesByChannel((prev) => ({
-        ...prev,
-        [channelId]: (prev[channelId] ?? []).map((m) =>
-          m.id === messageId ? { ...m, reactions } : m
-        ),
-      }));
-    };
-
-    // live poll bars — votes and close/reopen broadcast the whole poll
-    const onPoll = ({ messageId, channelId, poll }) => {
-      if (!messageId || !poll) return;
-      setMessagesByChannel((prev) => ({
-        ...prev,
-        [channelId]: (prev[channelId] ?? []).map((m) =>
-          m.id === messageId ? { ...m, poll } : m
-        ),
-      }));
-      // keep the sidebar preview in step (question text doesn't change,
-      // but closed polls no longer show vote hints in some previews)
-      setChannels((prev) =>
-        prev.map((c) =>
-          c.lastMessage?.id === messageId && c.lastMessage?.poll
-            ? { ...c, lastMessage: { ...c.lastMessage, poll } }
-            : c
-        )
-      );
-    };
-
-    socket.on("reading:updated", applyReadingPoint);
-    socket.on("receive_message", onMessage);
-    socket.on("mention", onMention);
-    socket.on("message:pin", onPin);
-    socket.on("message_updated", onUpdated);
-    socket.on("message_deleted", onDeleted);
-    socket.on("message:decision", applyDecision);
-    socket.on("reaction_updated", onReaction);
-    socket.on("poll_updated", onPoll);
-    socket.on("typing", onTyping);
-    socket.on("messages_read", onRead);
-    socket.on("presence:update", onPresence);
-    socket.on("channel:new", onChannelNew);
-    socket.on("channel:updated", onChannelUpdated);
-    socket.on("channel:removed", onChannelRemoved);
-    socket.on("connect", onConnect);
-    return () => {
-      socket.off("reading:updated", applyReadingPoint);
-      socket.off("receive_message", onMessage);
-      socket.off("mention", onMention);
-      socket.off("message:pin", onPin);
-      socket.off("message_updated", onUpdated);
-      socket.off("message_deleted", onDeleted);
-      socket.off("message:decision", applyDecision);
-      socket.off("reaction_updated", onReaction);
-      socket.off("poll_updated", onPoll);
-      socket.off("typing", onTyping);
-      socket.off("messages_read", onRead);
-      socket.off("presence:update", onPresence);
-      socket.off("channel:new", onChannelNew);
-      socket.off("channel:updated", onChannelUpdated);
-      socket.off("channel:removed", onChannelRemoved);
-      socket.off("connect", onConnect);
-    };
-  }, [socket, user?.id, refreshChannels, fetchChannel, selectChannel, applyReadingPoint, applyDecision]);
+  // socket event wiring (extracted to keep this shell focused on layout)
+  useSocketEvents({
+    socket,
+    userId: user?.id,
+    channelsRef,
+    activeIdRef,
+    seenIdsRef,
+    deliveryCursors,
+    scheduleMessageSync,
+    typingTimersRef,
+    fetchChannel,
+    refreshChannels,
+    selectChannel,
+    applyReadingPoint,
+    applyDecision,
+    setChannels,
+    setMessagesByChannel,
+    setTypingByChannel,
+    setPresence,
+  });
 
   // A notification click while this window is already open reaches us via
   // the service worker's postMessage (the SW can't navigate the page itself).
@@ -1299,7 +1008,13 @@ function Shell() {
     document.title = n > 0 ? `(${n}${hasMoreChannels ? "+" : ""}) ${PRODUCT_NAME}` : PRODUCT_NAME;
   }, [channels, hasMoreChannels]);
 
-  if (location.pathname === "/welcome") return <LandingPage signedIn={!!user} />;
+  if (location.pathname === "/welcome") {
+    return (
+      <Suspense fallback={<ScreenLoading />}>
+        <LandingPage signedIn={!!user} />
+      </Suspense>
+    );
+  }
 
   if (loading) {
     return (
@@ -1330,13 +1045,21 @@ function Shell() {
       </main>
     );
   }
-  if (!user) return needsSignIn ? <AuthPage /> : <LandingPage />;
+  if (!user) {
+    return needsSignIn ? <AuthPage /> : (
+      <Suspense fallback={<ScreenLoading />}>
+        <LandingPage />
+      </Suspense>
+    );
+  }
   if (onAuthRoute) return <Navigate to={returnAfterAuth ?? "/"} replace />;
 
   if (onModerationRoute) {
     return user.isAdmin ? (
       <div className="h-full">
-        <ModerationDashboard onBack={() => navigate("/", { replace: true })} />
+        <Suspense fallback={<ScreenLoading />}>
+          <ModerationDashboard onBack={() => navigate("/", { replace: true })} />
+        </Suspense>
         <ConfirmDialog />
         <Toaster />
       </div>
@@ -1346,11 +1069,13 @@ function Shell() {
   if (onSettingsRoute) {
     return (
       <div className="h-full">
-        <SettingsModal
-          onClose={closeSettings}
-          blockedUsers={blockedUsers}
-          onUnblock={(peerId) => handleToggleBlock(peerId, false)}
-        />
+        <Suspense fallback={<ScreenLoading />}>
+          <SettingsModal
+            onClose={closeSettings}
+            blockedUsers={blockedUsers}
+            onUnblock={(peerId) => handleToggleBlock(peerId, false)}
+          />
+        </Suspense>
         <ConfirmDialog />
         <Toaster />
       </div>

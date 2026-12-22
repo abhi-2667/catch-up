@@ -254,6 +254,8 @@ export const messageSearchQuery = z.object({
     .transform((s) => s.trim().slice(0, 100)),
   limit: clampedLimit(30, 50),
   channelId: optionalId,
+  before: dateCursor("before").optional(),
+  beforeId: optionalId,
 });
 
 // ---- route params ---------------------------------------------------------

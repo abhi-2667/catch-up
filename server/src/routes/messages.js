@@ -104,27 +104,46 @@ router.get("/info/:messageId", validate({ params: messageParams }), async (req, 
 router.get("/search", validate({ query: messageSearchQuery }), async (req, res) => {
   const meId = req.user.id;
   // q is trimmed/truncated, limit clamped, blank channelId dropped by the schema
-  const { q, limit, channelId = null } = req.validatedQuery;
-  if (!q) return res.json({ results: [], hasMore: false });
-  const memberships = await prisma.channelMember.findMany({ where: { userId: meId, hiddenAt: null }, select: { channelId: true } });
-  const myIds = memberships.map((m) => m.channelId);
+  const { q, limit, channelId = null, before, beforeId } = req.validatedQuery;
+  if (!q) return res.json({ results: [], hasMore: false, nextCursor: null });
   if (channelId) {
-    if (!myIds.includes(channelId)) return res.status(403).json({ error: "Not a member." });
-  } else if (myIds.length === 0) {
-    return res.json({ results: [], hasMore: false });
+    const member = await prisma.channelMember.findUnique({
+      where: { userId_channelId: { userId: meId, channelId } },
+      select: { hiddenAt: true },
+    });
+    if (!member || member.hiddenAt) return res.status(403).json({ error: "Not a member." });
+  }
+  const where = {
+    content: { contains: q, mode: "insensitive" },
+    isDeleted: false,
+    // Filter membership inside the query instead of loading every channel id
+    // into memory — stays a single indexed SQL statement for any inbox size.
+    ...(channelId
+      ? { channelId }
+      : { channel: { members: { some: { userId: meId, hiddenAt: null } } } }),
+  };
+  if (before) {
+    const d = new Date(before);
+    where.AND = [beforeId
+      ? { OR: [{ createdAt: { lt: d } }, { createdAt: d, id: { lt: String(beforeId) } }] }
+      : { createdAt: { lt: d } }];
   }
   const rows = await prisma.message.findMany({
-    where: {
-      content: { contains: q, mode: "insensitive" },
-      isDeleted: false,
-      channelId: channelId ?? { in: myIds },
-    },
-    orderBy: { createdAt: "desc" },
+    where,
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: limit + 1,
     include: { sender: { select: { id: true, username: true, avatarUrl: true } } },
   });
   const hasMore = rows.length > limit;
-  res.json({ results: rows.slice(0, limit), hasMore });
+  const results = rows.slice(0, limit);
+  const last = results.at(-1);
+  res.json({
+    results,
+    hasMore,
+    nextCursor: hasMore && last
+      ? { before: last.createdAt.toISOString(), beforeId: last.id }
+      : null,
+  });
 });
 
 // GET /api/messages/:channelId?limit=50&before=<ISO>&around=<messageId>

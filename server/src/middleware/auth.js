@@ -53,8 +53,7 @@ export function readAuthToken(req) {
 
 // The token embeds the Session row id (`sid`); revoking the row therefore
 // kills that device's token on its next use instead of waiting out the 7d
-// expiry. Tokens minted before sessions existed have no sid and stay
-// valid until they expire (they can't be revoked — accepted trade-off).
+// expiry. Tokens without a sid are rejected so every live token is revocable.
 export function signToken(user, sessionId) {
   return jwt.sign(
     { id: user.id, username: user.username, ...(sessionId ? { sid: sessionId } : {}) },
@@ -71,25 +70,27 @@ export function signToken(user, sessionId) {
 const SEEN_STALE_MS = 5 * 60 * 1000;
 export async function verifyTokenWithSession(token) {
   const payload = jwt.verify(token, JWT_SECRET);
-  if (!payload.sid && requireVerifiedEmail) throw new Error("Session required");
-  if (payload.sid) {
-    const session = await prisma.session.findUnique({
-      where: { id: payload.sid },
-      select: { userId: true, revokedAt: true, lastSeenAt: true, user: { select: { emailVerifiedAt: true } } },
-    });
-    if (!session || session.userId !== payload.id || session.revokedAt ||
-        (requireVerifiedEmail && !session.user.emailVerifiedAt)) {
-      const err = new Error("Session revoked");
-      err.code = "SESSION_REVOKED";
-      throw err;
-    }
-    const now = Date.now();
-    if (now - new Date(session.lastSeenAt).getTime() > SEEN_STALE_MS) {
-      // fire-and-forget: staleness of a "last active" hint never matters
-      prisma.session
-        .update({ where: { id: payload.sid }, data: { lastSeenAt: new Date(now) } })
-        .catch(() => {});
-    }
+  if (!payload.sid) {
+    const err = new Error("Session required");
+    err.code = "SESSION_REVOKED";
+    throw err;
+  }
+  const session = await prisma.session.findUnique({
+    where: { id: payload.sid },
+    select: { userId: true, revokedAt: true, lastSeenAt: true, user: { select: { emailVerifiedAt: true } } },
+  });
+  if (!session || session.userId !== payload.id || session.revokedAt ||
+      (requireVerifiedEmail && !session.user.emailVerifiedAt)) {
+    const err = new Error("Session revoked");
+    err.code = "SESSION_REVOKED";
+    throw err;
+  }
+  const now = Date.now();
+  if (now - new Date(session.lastSeenAt).getTime() > SEEN_STALE_MS) {
+    // fire-and-forget: staleness of a "last active" hint never matters
+    prisma.session
+      .update({ where: { id: payload.sid }, data: { lastSeenAt: new Date(now) } })
+      .catch(() => {});
   }
   return payload;
 }
