@@ -1569,6 +1569,8 @@ test("discovery: new accounts get no room or people directory, including legacy 
     assert.equal("email" in users[0], false);
     const link = await api("/api/users/@" + target.username + "/profile", { token: newcomer });
     assert.equal(link.user.id, target.id);
+    const byId = await api("/api/users/" + target.id + "/profile", { token: newcomer });
+    assert.equal(byId.user.id, target.id);
     await assert.rejects(api("/api/users/" + target.id + "/follow", { method: "PUT", token }), /404/);
     await api("/api/users/" + finder.id + "/block", { method: "PUT", token: owner });
     assert.deepEqual((await api("/api/users/search?q=" + target.username, { token })).users, []);

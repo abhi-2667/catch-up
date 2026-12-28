@@ -14,7 +14,14 @@ const personSelect = {
   isPrivate: true,
 };
 
+const userUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 async function findHandle(handle) {
+  // Profile deep links accept a user id as well as a @handle.
+  if (userUuid.test(handle)) {
+    const byId = await prisma.user.findUnique({ where: { id: handle.toLowerCase() }, select: personSelect });
+    if (byId) return byId;
+  }
   if (!/^[\p{L}\p{N}_.-]{1,32}$/u.test(handle)) return null;
   const exact = await prisma.user.findUnique({ where: { username: handle }, select: personSelect });
   if (exact) return exact;
