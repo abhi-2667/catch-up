@@ -286,6 +286,7 @@ function SecurityTab({ refreshUser }) {
   async function changePassword() {
     if (!pwCurrent.trim()) return toast("Enter your current password", "error");
     if ([...pwNew].length < 15) return toast("Use at least 15 characters.", "error");
+    if (new TextEncoder().encode(pwNew).length > 72) return toast("Password exceeds 72 bytes. Use fewer characters.", "error");
     if (pwNew !== pwConfirm) return toast("New passwords don't match", "error");
     setBusy(true);
     try {
@@ -378,6 +379,7 @@ function SecurityTab({ refreshUser }) {
               placeholder="Current"
               aria-label="Current password"
               autoComplete="current-password"
+              maxLength={128}
               className="field py-2 text-[12px]"
             />
             <input
@@ -387,6 +389,7 @@ function SecurityTab({ refreshUser }) {
               placeholder="New"
               aria-label="New password"
               autoComplete="new-password"
+              maxLength={72}
               className="field py-2 text-[12px]"
             />
             <input
@@ -396,6 +399,7 @@ function SecurityTab({ refreshUser }) {
               placeholder="Repeat new"
               aria-label="Repeat new password"
               autoComplete="new-password"
+              maxLength={72}
               className="field py-2 text-[12px]"
             />
           </div>

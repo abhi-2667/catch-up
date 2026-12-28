@@ -1069,6 +1069,32 @@ export default function ChatView({
                 })}
               </ul>
 
+              {channel.isGroup && iAmAdmin && (
+                <div className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-line bg-panel px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <p className="text-[11.5px] font-medium text-ink">Only admins can add members</p>
+                    <p className="mt-0.5 text-[10px] text-muted">Members can still leave the group.</p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={inviteLocked}
+                    aria-label="Only admins can add members"
+                    disabled={busy === "invite-policy"}
+                    onClick={() => run("invite-policy", () => onToggleInvitePolicy?.(channel.id, !inviteLocked))}
+                    className={`relative h-[22px] w-[38px] shrink-0 rounded-full transition-colors disabled:opacity-50 ${
+                      inviteLocked ? "bg-accent" : "bg-line"
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-[3px] h-4 w-4 rounded-full bg-panel shadow-sm transition-all ${
+                        inviteLocked ? "left-[19px]" : "left-[3px]"
+                      }`}
+                    />
+                  </button>
+                </div>
+              )}
+
               {channel.isGroup && (!inviteLocked || iAmAdmin) && (
                 <button type="button" onClick={() => { setShowInfo(false); onInviteMembers(channel.id); }} className="btn-ghost mt-3 w-full gap-2 py-2 text-sm">
                   <UserPlus size={15} /> Add by @username

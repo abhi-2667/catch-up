@@ -923,7 +923,7 @@ test("catch-up digest, decision assignments, and moderation work across accounts
     const leadContact = to.getByRole("dialog", { name: "Contact group lead" });
     await expect(leadContact.getByText("The group won’t receive your message.", { exact: false })).toBeVisible();
     await leadContact.getByRole("button", { name: new RegExp(a.username) }).click();
-    await expect(to.getByRole("heading", { name: "@" + a.username })).toBeVisible();
+    await expect(to.getByRole("heading", { name: "@" + a.username, exact: true })).toBeVisible();
     await send(to, "Private question for the group lead");
     await expect(thread(from).getByText("Private question for the group lead")).toHaveCount(0);
     await expect(from.getByRole("complementary", { name: "Inbox" }).getByText("Message requests")).toBeVisible();

@@ -128,14 +128,14 @@ export default function AuthPage() {
                 <input disabled={busy} id="auth-password" type={showPassword ? "text" : "password"}
                   value={password} onChange={(event) => setPassword(event.target.value)}
                   autoComplete={creating ? "new-password" : "current-password"}
-                  minLength={creating ? 15 : undefined} maxLength={128} required className="auth-input"
+                  minLength={creating ? 15 : undefined} maxLength={creating ? 72 : 128} required className="auth-input"
                   aria-describedby={creating ? "auth-password-help" : undefined} />
                 <button type="button" disabled={busy} aria-label={showPassword ? "Hide password" : "Show password"}
                   aria-controls="auth-password" onClick={() => setShowPassword((shown) => !shown)} className="icon-btn h-8 w-8">
                   {showPassword ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
                 </button>
               </div>
-              {creating && <p id="auth-password-help" className="auth-help">Use at least 15 characters. A passphrase works well.</p>}
+              {creating && <p id="auth-password-help" className="auth-help">Use 15–72 characters. A passphrase works well.</p>}
             </div>
           </>
         )}
