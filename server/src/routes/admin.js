@@ -4,6 +4,7 @@ import { prisma } from "../prisma.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { validate, adminReportsQuery, adminReportParams } from "../validation.js";
 import { deletedMessageData, messageInclude, notifyMessageDeleted } from "../messageDeletion.js";
+import { notifyReportUpdated } from "../reportOps.js";
 import { DURABLE_UPLOADS, durableUpload, resolveStoredUpload, UPLOAD_DIR } from "../uploads.js";
 
 const router = Router();
@@ -79,8 +80,13 @@ router.post("/reports/:reportId/dismiss", requireAdmin, validate({ params: admin
     where: { id, status: "OPEN" },
     data: { status: "DISMISSED", reviewedAt: new Date(), reviewedById: req.user.id },
   });
-  const report = await prisma.messageReport.findUnique({ where: { id } });
-  if (!report) return res.status(404).json({ error: "Report not found." });
+  const found = await prisma.messageReport.findUnique({
+    where: { id },
+    include: { message: { select: { channelId: true } } },
+  });
+  if (!found) return res.status(404).json({ error: "Report not found." });
+  const { message, ...report } = found;
+  await notifyReportUpdated(req.app.get("io"), message.channelId, { reportId: id, action: "dismissed" });
   res.json({ report });
 });
 
@@ -108,7 +114,15 @@ router.post("/reports/:reportId/resolve", requireAdmin, validate({ params: admin
   });
   if (!result) return res.status(404).json({ error: "Report not found." });
   if (result.report.status !== "RESOLVED") return res.status(409).json({ error: "This report has already been dismissed." });
-  if (result.message) await notifyMessageDeleted(req.app.get("io"), result.existing, result.message);
+  if (result.existing) {
+    if (result.message) {
+      await notifyMessageDeleted(req.app.get("io"), result.existing, result.message, req.user.id);
+    }
+    await notifyReportUpdated(req.app.get("io"), result.existing.channelId, {
+      reportId,
+      action: "resolved",
+    });
+  }
   res.json({ report: result.report });
 });
 

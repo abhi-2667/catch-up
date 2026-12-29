@@ -833,6 +833,150 @@ test("inbox overview shows live unread chats, private follow-ups and assigned de
   }
 });
 
+test("group report panel updates live, confirms deletion, and dismisses reports", async ({ browser, baseURL }) => {
+  test.setTimeout(90_000);
+  const admin = await browser.newContext({ baseURL, serviceWorkers: "block" });
+  const reporter = await browser.newContext({ baseURL, serviceWorkers: "block" });
+  try {
+    const a = account("report_lead");
+    const b = account("report_member");
+    await Promise.all([register(admin, baseURL, a), register(reporter, baseURL, b)]);
+    const { user: member } = await (await admin.request.get("/api/users/@" + b.username + "/profile")).json();
+    const created = await admin.request.post("/api/channels/group", {
+      headers: { Origin: baseURL }, data: { name: "Report room", memberIds: [member.id] },
+    });
+    await expect(created).toBeOK();
+    const { channel } = await created.json();
+    const [leadPage, reporterPage] = await Promise.all([admin.newPage(), reporter.newPage()]);
+    await Promise.all([leadPage.goto("/c/" + channel.id), reporterPage.goto("/c/" + channel.id)]);
+    await expect(leadPage.getByRole("textbox", { name: "Write a message" })).toBeEnabled();
+    await expect(reporterPage.getByRole("textbox", { name: "Write a message" })).toBeEnabled();
+
+    const reportMessage = async (targetText, reason, details) => {
+      const target = thread(reporterPage).getByRole("group", { name: "Message from " + a.username })
+        .filter({ hasText: targetText });
+      await target.getByRole("button", { name: "Message options" }).click();
+      await reporterPage.getByRole("dialog", { name: "Message actions" }).getByRole("button", { name: "Report message" }).click();
+      const dialog = reporterPage.getByRole("dialog", { name: "Report message", exact: true });
+      await expect(dialog.getByText("This report goes to the admins of Report room and site moderators for review.")).toBeVisible();
+      await dialog.getByRole("radio", { name: reason }).check();
+      if (details) await dialog.getByLabel("Additional details (optional)").fill(details);
+      await dialog.getByRole("button", { name: "Submit report" }).click();
+      await expect(dialog).toHaveCount(0);
+    };
+
+    await send(leadPage, "Review the launch plan");
+    await expect(thread(reporterPage).getByText("Review the launch plan", { exact: true })).toBeVisible();
+
+    await leadPage.getByRole("button", { name: "Toggle conversation info" }).click();
+    const panel = leadPage.getByRole("dialog", { name: "Conversation info" });
+    await expect(panel.getByText("Nothing has been reported here.")).toBeVisible();
+
+    await reportMessage("Review the launch plan", "Harassment or abuse", "Live report reason");
+    await expect(panel.getByText("Review the launch plan", { exact: true })).toBeVisible();
+    await expect(panel.getByText("Harassment or abuse — Live report reason", { exact: true })).toBeVisible();
+    await expect(panel.getByText(`from ${a.username} · by ${b.username}`)).toBeVisible();
+
+    await panel.getByRole("button", { name: "Delete message", exact: true }).click();
+    const confirm = leadPage.getByRole("alertdialog", { name: "Delete the reported message?" });
+    await confirm.getByRole("button", { name: "Delete message", exact: true }).click();
+    await expect(panel.getByText("Nothing has been reported here.")).toBeVisible();
+    await expect(panel.getByText("Live report reason", { exact: false })).toHaveCount(0);
+    for (const screen of [leadPage, reporterPage]) {
+      await expect(thread(screen).getByText("Message deleted", { exact: true })).toBeVisible();
+    }
+
+    await send(leadPage, "Keep this message");
+    await expect(thread(reporterPage).getByText("Keep this message", { exact: true })).toBeVisible();
+    await reportMessage("Keep this message", "Spam or scam");
+    await expect(panel.getByText("Keep this message", { exact: true })).toBeVisible();
+    await expect(panel.getByText("Spam or scam", { exact: true })).toBeVisible();
+    await panel.getByRole("button", { name: "Dismiss", exact: true }).click();
+    await expect(panel.getByText("Nothing has been reported here.")).toBeVisible();
+    await expect(panel.getByText("Spam or scam", { exact: true })).toHaveCount(0);
+    await expect(thread(leadPage).getByText("Keep this message", { exact: true })).toBeVisible();
+    await expect(thread(reporterPage).getByText("Keep this message", { exact: true })).toBeVisible();
+  } finally {
+    await Promise.all([admin.close(), reporter.close()]);
+  }
+});
+
+test("decision completion requires an outcome and reopens reliably for the assignee", async ({ browser, baseURL }) => {
+  test.setTimeout(90_000);
+  const organizer = await browser.newContext({ baseURL, serviceWorkers: "block" });
+  const assignee = await browser.newContext({ baseURL, serviceWorkers: "block" });
+  try {
+    const a = account("decision_lead");
+    const b = account("decision_owner");
+    await Promise.all([register(organizer, baseURL, a), register(assignee, baseURL, b)]);
+    const { user: member } = await (await organizer.request.get("/api/users/@" + b.username + "/profile")).json();
+    const created = await organizer.request.post("/api/channels/group", {
+      headers: { Origin: baseURL }, data: { name: "Decision room", memberIds: [member.id] },
+    });
+    await expect(created).toBeOK();
+    const { channel } = await created.json();
+    const [leadPage, ownerPage] = await Promise.all([organizer.newPage(), assignee.newPage()]);
+    await Promise.all([leadPage.goto("/c/" + channel.id), ownerPage.goto("/c/" + channel.id)]);
+    await expect(leadPage.getByRole("textbox", { name: "Write a message" })).toBeEnabled();
+    await expect(ownerPage.getByRole("textbox", { name: "Write a message" })).toBeEnabled();
+
+    await send(leadPage, "Publish release notes");
+    await expect(thread(ownerPage).getByText("Publish release notes", { exact: true })).toBeVisible();
+
+    const leadBubble = thread(leadPage).getByRole("group", { name: "Message from " + a.username })
+      .filter({ hasText: "Publish release notes" });
+    await leadBubble.getByRole("button", { name: "Message options" }).click();
+    await leadPage.getByRole("dialog", { name: "Message actions" }).getByRole("button", { name: "Mark as decision", exact: true }).click();
+
+    await leadPage.getByRole("complementary", { name: "Group overview" }).getByRole("button", { name: "Group decisions" }).click();
+    const leadDecisions = leadPage.getByRole("dialog", { name: "Group decisions" });
+    await leadDecisions.getByRole("button", { name: "Assign owner and deadline" }).click();
+    await leadDecisions.getByRole("combobox", { name: "Owner", exact: true }).selectOption(member.id);
+    await leadDecisions.getByRole("button", { name: "Tomorrow", exact: true }).click();
+    await leadDecisions.getByRole("button", { name: "Save assignment" }).click();
+    await expect(leadDecisions.getByText(new RegExp("@" + b.username + " · Due"))).toBeVisible();
+    await leadDecisions.getByRole("button", { name: "Close group decisions" }).click();
+
+    await expect(thread(ownerPage).getByText("Decision needed", { exact: true })).toBeVisible();
+    await ownerPage.getByRole("button", { name: "Toggle conversation info" }).click();
+    const ownerInfo = ownerPage.getByRole("dialog", { name: "Conversation info" });
+    await ownerInfo.getByRole("button", { name: "Group decisions" }).click();
+    const ownerDecisions = ownerPage.getByRole("dialog", { name: "Group decisions" });
+    await ownerDecisions.getByRole("button", { name: "Decide", exact: true }).click();
+    const publish = ownerDecisions.getByRole("button", { name: "Publish decision" });
+    await expect(publish).toBeDisabled();
+    await ownerDecisions.getByLabel("Decision outcome").fill("Published Friday morning.");
+    await expect(publish).toBeEnabled();
+    await publish.click();
+    await expect(ownerDecisions.getByText("Outcome shared with the group", { exact: true })).toBeVisible();
+    await expect(ownerDecisions.getByText("Published Friday morning.", { exact: true })).toBeVisible();
+    await expect(ownerDecisions.getByRole("button", { name: "Reopen decision" })).toBeVisible();
+
+    await leadPage.getByRole("complementary", { name: "Group overview" }).getByRole("button", { name: "Group decisions" }).click();
+    await expect(leadDecisions.getByText(/Completed/)).toBeVisible();
+    await expect(leadDecisions.getByText("Published Friday morning.", { exact: true })).toBeVisible();
+
+    await ownerDecisions.getByRole("button", { name: "Reopen decision" }).click();
+    await expect(ownerDecisions.getByText("Outcome shared with the group", { exact: true })).toHaveCount(0);
+    await expect(ownerDecisions.getByRole("button", { name: "Decide", exact: true })).toBeVisible();
+    await expect(leadDecisions.getByText("Outcome shared with the group", { exact: true })).toHaveCount(0);
+    await expect(leadDecisions.getByText(/Completed/)).toHaveCount(0);
+
+    await ownerDecisions.getByRole("button", { name: "Decide", exact: true }).click();
+    await ownerDecisions.getByLabel("Decision outcome").fill("Published Monday instead.");
+    await ownerDecisions.getByRole("button", { name: "Publish decision" }).click();
+    await expect(ownerDecisions.getByText("Published Monday instead.", { exact: true })).toBeVisible();
+    await expect(leadDecisions.getByText("Published Monday instead.", { exact: true })).toBeVisible();
+    await expect(leadDecisions.getByText(/Completed/)).toBeVisible();
+
+    await ownerDecisions.getByRole("button", { name: "Close group decisions" }).click();
+    await expect(thread(ownerPage).getByText("Published Monday instead.", { exact: true })).toBeVisible();
+    await expect(thread(leadPage).getByText("Published Monday instead.", { exact: true })).toBeVisible();
+  } finally {
+    await Promise.all([organizer.close(), assignee.close()]);
+  }
+});
+
 test("catch-up digest, decision assignments, and moderation work across accounts", async ({ browser, baseURL }) => {
   test.setTimeout(90_000);
   const [organizer, assignee, moderator] = await Promise.all([

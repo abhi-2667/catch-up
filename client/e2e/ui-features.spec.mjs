@@ -241,6 +241,67 @@ test("poll voting, withdrawing, closing, and reopening work live in the browser"
   }
 });
 
+test("poll builder validates input and creates a live poll from the composer", async ({ browser, baseURL }) => {
+  test.setTimeout(60_000);
+  const owner = await browser.newContext({ baseURL, serviceWorkers: "block" });
+  const member = await browser.newContext({ baseURL, serviceWorkers: "block" });
+  try {
+    const a = account("poll_builder_owner");
+    const b = account("poll_builder_member");
+    await Promise.all([register(owner, baseURL, a), register(member, baseURL, b)]);
+    const memberId = await profileId(owner, baseURL, b.username);
+    const channel = await createGroup(owner, baseURL, "Poll builder room", [memberId]);
+
+    const page = await owner.newPage();
+    const peer = await member.newPage();
+    await Promise.all([
+      page.goto("/c/" + channel.id, { waitUntil: "domcontentloaded" }),
+      peer.goto("/c/" + channel.id, { waitUntil: "domcontentloaded" }),
+    ]);
+    await expect(page.getByRole("textbox", { name: "Write a message" })).toBeEnabled();
+    await expect(peer.getByRole("textbox", { name: "Write a message" })).toBeEnabled();
+
+    await page.getByRole("button", { name: "Create poll" }).click();
+    const builder = page.locator('[aria-label="Poll builder"]');
+    await expect(builder).toBeVisible();
+    const sendPoll = builder.getByRole("button", { name: "Send poll" });
+    await expect(sendPoll).toBeDisabled();
+
+    await builder.getByLabel("Poll question").fill("Which day works?");
+    await expect(builder.getByRole("alert")).toHaveText("Add at least 2 poll options.");
+    await expect(sendPoll).toBeDisabled();
+
+    await builder.getByLabel("Poll option 1").fill("Monday");
+    await builder.getByLabel("Poll option 2").fill("Monday");
+    await expect(builder.getByRole("alert")).toHaveText("Poll options must be different.");
+    await expect(sendPoll).toBeDisabled();
+
+    await builder.getByLabel("Poll option 2").fill("Tuesday");
+    await expect(builder.getByRole("alert")).toHaveCount(0);
+    await expect(sendPoll).toBeEnabled();
+    await builder.getByRole("button", { name: "Add option" }).click();
+    const thirdOption = builder.getByRole("textbox", { name: "Poll option 3", exact: true });
+    await expect(thirdOption).toBeVisible();
+    await thirdOption.fill("Wednesday");
+
+    await page.getByRole("textbox", { name: "Write a message" }).fill("Team sync");
+    await sendPoll.click();
+    await expect(builder).toHaveCount(0);
+
+    for (const screen of [page, peer]) {
+      await expect(thread(screen).getByText("Team sync", { exact: true })).toBeVisible();
+      await expect(thread(screen).getByText("Which day works?", { exact: true })).toBeVisible();
+      await expect(thread(screen).getByRole("button", { name: /Monday/ })).toBeVisible();
+      await expect(thread(screen).getByRole("button", { name: /Wednesday/ })).toBeVisible();
+    }
+    await thread(peer).getByRole("button", { name: /Tuesday/ }).click();
+    await expect(thread(peer).getByText("1 vote · voted", { exact: true })).toBeVisible();
+    await expect(thread(page).getByText("1 vote", { exact: true })).toBeVisible();
+  } finally {
+    await Promise.all([owner.close(), member.close()]);
+  }
+});
+
 test("group info panel covers photo, rename, roles, remove, leave, mute and archive", async ({ browser, baseURL }) => {
   test.setTimeout(60_000);
   const owner = await browser.newContext({ baseURL, serviceWorkers: "block", viewport: { width: 1280, height: 900 } });

@@ -1,5 +1,4 @@
 import { ArrowRight, Bell, Flag, Link2, RefreshCw, UserRoundPlus, Users } from "lucide-react";
-import AppFooter from "./AppFooter.jsx";
 import Avatar from "./Avatar.jsx";
 import ChannelAvatar from "./ChannelAvatar.jsx";
 import { listStamp } from "./MessageBubble.jsx";
@@ -137,10 +136,9 @@ export default function InboxHome({ user, channels, loaded, error, onRetry, onOp
   );
 
   return (
-    <div className="slim-scroll flex h-full flex-col overflow-y-auto">
-      <main className="flex flex-1 flex-col" aria-label="Your inbox">
+    <main className="slim-scroll h-full overflow-y-auto" aria-label="Your inbox">
       {emptyAccount ? (
-        <div className="inbox-welcome mx-auto flex w-full max-w-xl flex-1 flex-col items-center justify-center px-6 py-10 text-center">
+        <div className="inbox-welcome mx-auto flex min-h-full max-w-xl flex-col items-center justify-center px-6 py-10 text-center">
           <div className="welcome-chat-illustration" aria-hidden="true">
             <span className="welcome-chat-orb" />
             <span className="welcome-chat-back"><span /><span /></span>
@@ -159,7 +157,7 @@ export default function InboxHome({ user, channels, loaded, error, onRetry, onOp
           <p className="mt-3 text-[13px] text-muted">They’ll show up here once you’re chatting.</p>
         </div>
       ) : (
-      <div className="inbox-overview mx-auto w-full max-w-[1080px] flex-1 px-5 pb-10 pt-7 lg:px-9 lg:pt-8">
+      <div className="inbox-overview mx-auto w-full max-w-[1080px] px-5 pb-10 pt-7 lg:px-9 lg:pt-8">
         <header className="inbox-overview-header">
           <div className="min-w-0">
             <h2 id="inbox-overview-title" aria-label="Your inbox" className="font-display text-[27px] font-semibold leading-tight tracking-[-0.03em] text-ink">{greeting}, {user.username}</h2>
@@ -240,8 +238,6 @@ export default function InboxHome({ user, channels, loaded, error, onRetry, onOp
         </div>
       </div>
       )}
-      </main>
-      <AppFooter innerClassName="max-w-[1080px] px-5 lg:px-9" />
-    </div>
+    </main>
   );
 }

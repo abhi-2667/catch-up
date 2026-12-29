@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { SendHorizontal, Paperclip, X, Loader2, FileText } from "lucide-react";
+import { SendHorizontal, Paperclip, X, Loader2, FileText, BarChart3, Plus, Trash2 } from "lucide-react";
 import { makeClientId } from "../emitAck.js";
 import Avatar from "./Avatar.jsx";
 
@@ -55,11 +55,15 @@ export default forwardRef(function MessageInput(
   const [previewUrl, setPreviewUrl] = useState("");
   const [fileError, setFileError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [pollOpen, setPollOpen] = useState(false);
+  const [pollQuestion, setPollQuestion] = useState("");
+  const [pollOptions, setPollOptions] = useState(["", ""]);
   const queueRequest = useRef(null);
   const typingTimer = useRef(null);
   const typingOn = useRef(false);
   const fileRef = useRef(null);
   const taRef = useRef(null);
+  const pollQuestionRef = useRef(null);
 
   useLayoutEffect(() => {
     return () => {
@@ -93,6 +97,12 @@ export default forwardRef(function MessageInput(
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewUrl("");
     if (fileRef.current) fileRef.current.value = "";
+  }
+
+  function closePoll() {
+    setPollOpen(false);
+    setPollQuestion("");
+    setPollOptions(["", ""]);
   }
 
   function autoresize(el) {
@@ -193,9 +203,28 @@ export default forwardRef(function MessageInput(
     });
   }
 
+  function pollDraft() {
+    const question = pollQuestion.trim();
+    if (!question) return { error: "Add a question for the poll." };
+    const options = pollOptions.map((option) => option.trim()).filter(Boolean);
+    if (options.length < 2) return { error: "Add at least 2 poll options." };
+    if (options.length > 10) return { error: "A poll can have at most 10 options." };
+    if (new Set(options.map((option) => option.toLowerCase())).size !== options.length) {
+      return { error: "Poll options must be different." };
+    }
+    return { poll: { question, options } };
+  }
+
+  useEffect(() => {
+    if (pollOpen) requestAnimationFrame(() => pollQuestionRef.current?.focus());
+  }, [pollOpen]);
+
   async function send() {
     const text = value.trim();
-    if ((!text && !file) || !channelId || queueRequest.current) return;
+    const draftPoll = pollOpen ? pollDraft() : null;
+    if (draftPoll?.error) return;
+    const poll = draftPoll?.poll;
+    if ((!text && !file && !poll) || !channelId || queueRequest.current || saving) return;
     const request = Symbol("queued draft");
     const caption = drafts.get(draftKey);
     queueRequest.current = request;
@@ -206,8 +235,13 @@ export default forwardRef(function MessageInput(
         clientId: makeClientId(),
         channelId,
         content: text,
-        replyTo: replyTo ? { id: replyTo.id, content: replyTo.content, sender: replyTo.sender } : undefined,
+        replyTo: replyTo ? {
+          id: replyTo.id, content: replyTo.content, isDeleted: replyTo.isDeleted, sender: replyTo.sender,
+          ...(replyTo.poll ? { poll: { question: replyTo.poll.question } } : {}),
+          ...(replyTo.attachment ? { attachment: { name: replyTo.attachment.name } } : {}),
+        } : undefined,
         createdAt: new Date().toISOString(),
+        ...(poll ? { poll } : {}),
       }, file);
     } catch {
       if (queueRequest.current === request) {
@@ -216,25 +250,29 @@ export default forwardRef(function MessageInput(
         setFileError("Couldn’t save this message on your device. Your draft is still here.");
       }
       return;
-    } finally {
-      if (queueRequest.current === request) setSaving(false);
     }
-    if (drafts.get(draftKey) === caption) updateDraft(draftKey, "");
     if (queueRequest.current !== request) return;
     queueRequest.current = null;
+    setSaving(false);
+    if (drafts.get(draftKey) === caption) updateDraft(draftKey, "");
     if (typingOn.current) {
       typingOn.current = false;
       socket?.emit("typing_stop", { channelId });
     }
     clearTimeout(typingTimer.current);
     setMention(null);
+    if (poll) closePoll();
     clearStaged();
     onClearReply?.();
     if (taRef.current) taRef.current.style.height = "auto";
     onSent?.();
   }
 
-  const canSend = (value.trim() || file) && !saving;
+  const pollDraftState = pollOpen ? pollDraft() : null;
+  const pollIssue = pollOpen && (pollQuestion.trim() || pollOptions.some((option) => option.trim()))
+    ? pollDraftState?.error ?? ""
+    : "";
+  const canSend = !saving && (pollOpen ? !!pollDraftState?.poll : (!!value.trim() || !!file));
   const remaining = MAX_MESSAGE_CHARS - value.length;
 
   return (
@@ -276,12 +314,87 @@ export default forwardRef(function MessageInput(
             <div className="min-w-0 flex-1">
               <p className="eyebrow text-accent-text">Replying to {replyTo.sender?.username ?? "someone"}</p>
               <p className="mt-0.5 truncate text-[11.5px] text-muted">
-                {replyTo.isDeleted ? "Deleted message" : replyTo.content || "Attachment"}
+                {replyTo.isDeleted ? "Deleted message" : replyTo.content || (replyTo.poll ? "📊 " + replyTo.poll.question : "") || (replyTo.attachment ? "📎 " + replyTo.attachment.name : "Attachment")}
               </p>
             </div>
             <button onClick={onClearReply} title="Cancel reply" aria-label="Cancel reply" className="icon-btn-sm">
               <X size={15} />
             </button>
+          </div>
+        )}
+
+        {/* Poll builder */}
+        {pollOpen && (
+          <div className="mb-1.5 rounded-lg border border-line bg-panel px-3 py-2.5 animate-fade-in" aria-label="Poll builder">
+            <div className="flex items-center gap-2">
+              <BarChart3 size={15} className="text-accent-text" aria-hidden="true" />
+              <p className="flex-1 text-xs font-semibold text-ink">Create poll</p>
+              <button type="button" onClick={closePoll} disabled={saving} aria-label="Cancel poll" title="Cancel poll" className="icon-btn-sm">
+                <X size={14} />
+              </button>
+            </div>
+            <label className="mt-2 grid gap-1 text-[11px] font-medium text-muted">Poll question
+              <input
+                ref={pollQuestionRef}
+                value={pollQuestion}
+                maxLength={200}
+                disabled={saving}
+                onChange={(event) => setPollQuestion(event.target.value)}
+                placeholder="Ask a question"
+                aria-label="Poll question"
+                className="field py-1.5 text-[13px]"
+              />
+            </label>
+            <div className="mt-2 space-y-1.5">
+              {pollOptions.map((option, index) => (
+                <div key={index} className="flex items-center gap-1.5">
+                  <input
+                    value={option}
+                    maxLength={100}
+                    disabled={saving}
+                    onChange={(event) => setPollOptions((previous) => previous.map((item, i) => (i === index ? event.target.value : item)))}
+                    placeholder={`Option ${index + 1}`}
+                    aria-label={`Poll option ${index + 1}`}
+                    className="field min-w-0 flex-1 py-1.5 text-[13px]"
+                  />
+                  {pollOptions.length > 2 && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => setPollOptions((previous) => previous.filter((_, i) => i !== index))}
+                      aria-label={`Remove poll option ${index + 1}`}
+                      title="Remove option"
+                      className="icon-btn-sm"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                disabled={saving || pollOptions.length >= 10}
+                onClick={() => setPollOptions((previous) => [...previous, ""])}
+                className="btn-quiet min-h-8 px-2 text-xs text-accent-text"
+              >
+                <Plus size={14} aria-hidden="true" /> Add option
+              </button>
+              <button
+                type="button"
+                disabled={saving || !pollDraftState?.poll}
+                onClick={() => send()}
+                className="btn-primary min-h-8 px-3 text-xs"
+              >
+                {saving ? "Sending…" : "Send poll"}
+              </button>
+            </div>
+            {pollIssue ? (
+              <p role="alert" className="mt-1.5 text-[11.5px] font-medium text-danger">{pollIssue}</p>
+            ) : (
+              <p className="mt-1.5 text-[11px] text-muted">Add a question and at least two different options. Your message box text becomes the caption.</p>
+            )}
           </div>
         )}
 
@@ -329,6 +442,15 @@ export default forwardRef(function MessageInput(
           }`}
         >
           <input ref={fileRef} type="file" accept={ACCEPT_ATTR} className="hidden" onChange={onPickFile} />
+          <button type="button"
+            onClick={() => (pollOpen ? closePoll() : setPollOpen(true))}
+            disabled={saving}
+            title={pollOpen ? "Cancel poll" : "Create poll"}
+            aria-label="Create poll"
+            aria-pressed={pollOpen}
+            className={`icon-btn ${pollOpen ? "bg-accent-surface text-accent-text" : ""}`}>
+            <BarChart3 size={18} aria-hidden="true" />
+          </button>
           <button type="button"
             onClick={() => fileRef.current?.click()}
             disabled={saving}

@@ -316,7 +316,7 @@ export default function MessageBubble({
                 {msg.replyTo.sender?.username ?? "Unknown"}
               </span>
               <span className={`block truncate ${mine ? "text-on-accent/80" : "text-muted"}`}>
-                {msg.replyTo.isDeleted ? "Message deleted" : msg.replyTo.content || "Attachment"}
+                {msg.replyTo.isDeleted ? "Message deleted" : msg.replyTo.content || (msg.replyTo.poll ? "📊 " + msg.replyTo.poll.question : "") || (msg.replyTo.attachment ? "📎 " + msg.replyTo.attachment.name : "Attachment")}
               </span>
             </span>
           </button>
@@ -503,7 +503,8 @@ export default function MessageBubble({
               {msg.decisionDueOn && <span className={`rounded-full px-2.5 py-1 ${msg.decisionDueOn.slice(0, 10) < localDay() && !msg.decisionCompletedAt ? "bg-warn/10 text-warn" : "bg-ok/10 text-ok"}`}>Due {formatDueDate(msg.decisionDueOn.slice(0, 10))}</span>}
               {!msg.decisionOwnerId && !msg.decisionDueOn && <span className="text-xs font-medium text-muted">Shared with the group</span>}
             </div>
-            <DecisionResolution key={msg.id + ":" + (msg.decisionOwnerId ?? "")} completed={!!msg.decisionCompletedAt} canResolve={canResolveDecision && !!onUpdateDecision}
+            <DecisionResolution key={[msg.id, msg.decisionOwnerId ?? "", msg.decisionCompletedAt ?? "", msg.decisionOutcome ?? ""].join(":")}
+              completed={!!msg.decisionCompletedAt} canResolve={canResolveDecision && !!onUpdateDecision}
               outcome={msg.decisionOutcome} onSave={(change) => onUpdateDecision(msg.id, change)} />
             {canMarkDecision && onOpenDecision && (
               <button type="button" className="btn-quiet mt-1 min-h-8 px-2 text-xs text-accent-text" onClick={onOpenDecision}>

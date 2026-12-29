@@ -4,7 +4,7 @@ import { useFocusTrap } from "../lib/focusTrap.js";
 
 const reasons = ["Spam or scam", "Harassment or abuse", "Unsafe or inappropriate content", "Other"];
 
-export default function ReportMessageDialog({ onClose, onSubmit }) {
+export default function ReportMessageDialog({ onClose, onSubmit, isGroup = false, groupName = "" }) {
   const panel = useRef(null);
   const [reason, setReason] = useState("");
   const [details, setDetails] = useState("");
@@ -43,7 +43,11 @@ export default function ReportMessageDialog({ onClose, onSubmit }) {
           <h2 id="report-title" className="flex-1 font-display text-lg font-semibold text-ink">Report message</h2>
           <button type="button" className="icon-btn" aria-label="Close report" disabled={busy} onClick={onClose}><X size={17} /></button>
         </header>
-        <p className="mt-2 text-sm text-muted">The report goes to moderators for review.</p>
+        <p className="mt-2 text-sm text-muted">
+          {isGroup
+            ? `This report goes to ${groupName ? `the admins of ${groupName}` : "this group’s admins"} and site moderators for review.`
+            : "This report goes to site moderators for review."}
+        </p>
         <fieldset className="mt-4 space-y-1.5" disabled={busy}>
           <legend className="mb-2 text-sm font-medium">What's the issue?</legend>
           {reasons.map((item) => <label key={item} className="flex min-h-10 items-center gap-3 rounded-lg border border-line px-3 py-2 text-sm hover:bg-hover">

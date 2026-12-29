@@ -90,7 +90,8 @@ export function useSocketEvents({
             "Notification" in window &&
             Notification.permission === "granted"
           ) {
-            const body = msg.content || (msg.attachment ? `Sent ${msg.attachment.name}` : "New message");
+            const body = msg.content
+              || (msg.poll ? `📊 ${msg.poll.question}` : msg.attachment ? `Sent ${msg.attachment.name}` : "New message");
             new Notification(msg.sender?.username ?? PRODUCT_NAME, { body: body.slice(0, 120) });
           }
         } catch {}

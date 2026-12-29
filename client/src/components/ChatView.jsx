@@ -97,6 +97,7 @@ export default function ChatView({
   onBackToFollowUps,
   onDismissFollowUp,
   onUpdateFollowUp,
+  onMarkDecision,
   onUpdateDecision,
   onJumpToMessage,
   unreadAnchor,
@@ -156,6 +157,20 @@ export default function ChatView({
   const canPin = !channel?.isGroup || !!canModerateOthers;
   const [reports, setReports] = useState([]);
   const [reportsError, setReportsError] = useState("");
+  const [reportBusy, setReportBusy] = useState(null);
+  const refreshDecisions = decisionSummary.refresh;
+  const markDecision = useCallback(async (messageId, marked) => {
+    if (!onMarkDecision) return null;
+    const decision = await onMarkDecision(messageId, marked);
+    if (decision) refreshDecisions();
+    return decision;
+  }, [onMarkDecision, refreshDecisions]);
+  const updateDecision = useCallback(async (id, change) => {
+    if (!onUpdateDecision) return undefined;
+    const decision = await onUpdateDecision(id, change);
+    if (decision) refreshDecisions();
+    return decision;
+  }, [onUpdateDecision, refreshDecisions]);
   const [pins, setPins] = useState([]);
   const [pinsError, setPinsError] = useState("");
   const [pinsVersion, setPinsVersion] = useState(0);
@@ -197,6 +212,7 @@ export default function ChatView({
     setReplyTo(null);
     setReports([]);
     setReportsError("");
+    setReportBusy(null);
     setPins([]);
     setPinsError("");
     setShowMedia(false);
@@ -219,6 +235,15 @@ export default function ChatView({
   useEffect(() => {
     if (showInfo && channel?.isGroup && canModerateOthers) loadReports();
   }, [showInfo, channel?.id, canModerateOthers, loadReports]);
+
+  useEffect(() => {
+    if (!socket || !channel?.id || !canModerateOthers) return;
+    const onReportUpdated = (event) => {
+      if (event?.channelId === channel.id && showInfo) loadReports();
+    };
+    socket.on("report:updated", onReportUpdated);
+    return () => socket.off("report:updated", onReportUpdated);
+  }, [socket, channel?.id, canModerateOthers, showInfo, loadReports]);
 
   const pinCount = channel?.pins ?? 0;
   useEffect(() => {
@@ -296,11 +321,43 @@ export default function ChatView({
   }
 
   async function dismissReport(reportId) {
+    if (reportBusy) return;
+    setReportBusy({ id: reportId, action: "dismiss" });
+    setReportsError("");
     try {
       await api.dismissReport(channel.id, reportId);
       setReports((prev) => prev.filter((r) => r.id !== reportId));
     } catch (e) {
       setReportsError(e?.message || "Couldn't dismiss the report");
+    } finally {
+      setReportBusy(null);
+    }
+  }
+
+  async function deleteReportedMessage(report) {
+    if (reportBusy) return;
+    const ok = await confirmDialog({
+      title: "Delete the reported message?",
+      message: "The message will be removed for everyone in this conversation. All open reports for it will be resolved.",
+      confirmLabel: "Delete message",
+      cancelLabel: "Cancel",
+      danger: true,
+    });
+    if (!ok) return;
+    setReportBusy({ id: report.id, action: "delete" });
+    setReportsError("");
+    try {
+      const deleted = await onDelete?.(report.message.id);
+      if (!deleted) {
+        setReportsError("Couldn't delete the message.");
+        return;
+      }
+      setReports((prev) => prev.filter((x) => x.id !== report.id));
+      await loadReports();
+    } catch (e) {
+      setReportsError(e?.message || "Couldn't delete the message.");
+    } finally {
+      setReportBusy(null);
     }
   }
 
@@ -566,7 +623,7 @@ export default function ChatView({
                 <Pin size={17} className="shrink-0" aria-hidden="true" />
                 <span className="min-w-0 flex-1">
                   <span className="block text-xs font-semibold text-accent-text">Pinned message</span>
-                  <span className="block truncate text-sm text-ink">{newestPin.content || newestPin.attachment?.name || "Open attachment"}</span>
+                  <span className="block truncate text-sm text-ink">{newestPin.content || (newestPin.poll ? "📊 " + newestPin.poll.question : "") || newestPin.attachment?.name || "Open attachment"}</span>
                 </span>
                 <ArrowUpRight size={15} className="shrink-0 text-muted" aria-hidden="true" />
               </button>
@@ -635,9 +692,8 @@ export default function ChatView({
             onJumpToMessage={onJumpToMessage}
             canModerate={!!canModerateOthers}
             canPin={canPin}
-            onMarkDecision={canManageGroup ? (messageId, marked) =>
-              api.markDecision(messageId, marked).catch((error) => toast(error.message, "error")) : undefined}
-            onUpdateDecision={channel.isGroup ? onUpdateDecision : undefined}
+            onMarkDecision={canManageGroup ? markDecision : undefined}
+            onUpdateDecision={channel.isGroup ? updateDecision : undefined}
             onOpenDecision={canManageGroup ? () => { decisionSummary.refresh(); setShowDecisions(true); } : undefined}
             groupMembers={groupMembers}
             onTogglePin={onTogglePin}
@@ -782,7 +838,8 @@ export default function ChatView({
       {leadContactGroupId === channel.id && channel.isGroup && <GroupLeadContact key={channel.id} group={channel} meId={meId}
         onContact={onContactLead} onClose={() => setLeadContactGroupId(null)} />}
       {showDecisions && channel.isGroup && <GroupDecisions key={channel.id} channel={channel} summary={decisionSummary}
-        meId={meId} canManageGroup={canManageGroup} onClose={() => setShowDecisions(false)} onJump={onJumpToMessage} />}
+        meId={meId} canManageGroup={canManageGroup} onUpdateDecision={updateDecision}
+        onClose={() => setShowDecisions(false)} onJump={onJumpToMessage} />}
 
       {/* Info Panel (Right Drawer) */}
       {showInfo && (
@@ -909,7 +966,7 @@ export default function ChatView({
                           <span className="shrink-0 font-mono text-[9px] text-muted">{timeAgo(p.createdAt)}</span>
                         </span>
                         <span className="mt-0.5 block truncate text-[10.5px] text-muted">
-                          {p.isDeleted ? "Message deleted" : p.content || p.attachment?.name || "Attachment"}
+                          {p.isDeleted ? "Message deleted" : p.content || (p.poll ? "📊 " + p.poll.question : "") || p.attachment?.name || "Attachment"}
                         </span>
                       </span>
                       <Pin size={12} className="mt-1 shrink-0 text-accent-text" />
@@ -930,35 +987,47 @@ export default function ChatView({
                   <p className="mt-2 text-[12px] text-muted">Nothing has been reported here.</p>
                 )}
                 <div className="mt-2 space-y-2">
-                  {reports.map((r) => (
-                    <div key={r.id} className="rounded-lg border border-line bg-panel p-2.5">
-                      <p className="truncate text-[11.5px] font-medium text-ink">
-                        {r.message?.isDeleted ? "Deleted message" : r.message?.content || "Attachment"}
-                      </p>
-                      <p className="mt-0.5 font-mono text-[9px] uppercase tracking-[0.06em] text-muted">
-                        from {r.message?.sender?.username ?? "unknown"} · by {r.reporter?.username ?? "unknown"}
-                      </p>
-                      <div className="mt-2 flex gap-1.5">
-                        {!r.message?.isDeleted && (
-                          <button
-                            onClick={() => {
-                              onDelete?.(r.message.id);
-                              setReports((prev) => prev.filter((x) => x.id !== r.id));
-                            }}
-                            className="rounded-md bg-danger/10 px-2.5 py-1 text-[10.5px] font-semibold text-danger transition hover:bg-danger/15"
-                          >
-                            Delete message
-                          </button>
+                  {reports.map((r) => {
+                    const busyReport = reportBusy?.id === r.id;
+                    const preview = r.message?.isDeleted
+                      ? "Deleted message"
+                      : r.message?.content
+                        || (r.message?.poll ? "📊 " + r.message.poll.question : "")
+                        || (r.message?.attachment ? "📎 " + r.message.attachment.name : "Attachment");
+                    return (
+                      <div key={r.id} className="rounded-lg border border-line bg-panel p-2.5">
+                        <p className="break-words line-clamp-2 text-[11.5px] font-medium text-ink">
+                          {preview}
+                        </p>
+                        <p className="mt-0.5 font-mono text-[9px] uppercase tracking-[0.06em] text-muted">
+                          from {r.message?.sender?.username ?? "unknown"} · by {r.reporter?.username ?? "unknown"}
+                        </p>
+                        {r.reason && (
+                          <p className="mt-1 whitespace-pre-wrap break-words text-[11px] text-muted">{r.reason}</p>
                         )}
-                        <button
-                          onClick={() => dismissReport(r.id)}
-                          className="rounded-md border border-line px-2.5 py-1 text-[10.5px] font-medium text-muted transition hover:bg-hover hover:text-ink"
-                        >
-                          Dismiss
-                        </button>
+                        <div className="mt-2 flex gap-1.5">
+                          {!r.message?.isDeleted && (
+                            <button
+                              type="button"
+                              disabled={!!reportBusy}
+                              onClick={() => deleteReportedMessage(r)}
+                              className="rounded-md bg-danger/10 px-2.5 py-1 text-[10.5px] font-semibold text-danger transition hover:bg-danger/15 disabled:opacity-50"
+                            >
+                              {busyReport && reportBusy.action === "delete" ? "Deleting…" : "Delete message"}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={!!reportBusy}
+                            onClick={() => dismissReport(r.id)}
+                            className="rounded-md border border-line px-2.5 py-1 text-[10.5px] font-medium text-muted transition hover:bg-hover hover:text-ink disabled:opacity-50"
+                          >
+                            {busyReport && reportBusy.action === "dismiss" ? "Dismissing…" : "Dismiss"}
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}

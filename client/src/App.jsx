@@ -497,6 +497,23 @@ function Shell() {
         message.id === id ? { ...message, decisionAt, decisionById, decisionOwnerId, decisionDueOn, decisionCompletedAt, decisionOutcome } : message),
     }));
   }, []);
+  // Marking a decision over REST already returns the fresh decision; apply it
+  // immediately so the bubble and decisions panel don't wait on the socket.
+  const handleMarkDecision = useCallback(async (messageId, marked) => {
+    try {
+      const decision = await api.markDecision(messageId, marked);
+      if (decision?.id) applyDecision(decision);
+      return decision;
+    } catch (error) {
+      toast(error?.message || "Couldn’t update the decision.", "error");
+      return null;
+    }
+  }, [applyDecision]);
+  const handleUpdateDecision = useCallback(async (id, change) => {
+    const { decision } = await api.updateDecisionTask(id, change);
+    applyDecision(decision);
+    return decision;
+  }, [applyDecision]);
 
   // socket event wiring (extracted to keep this shell focused on layout)
   useSocketEvents({
@@ -738,14 +755,24 @@ function Shell() {
       if (socket?.connected) {
         try {
           const payload = await emitAck(socket, "delete_message", { messageId });
-          if (payload?.message) upsertMessage(payload.message);
-          else if (payload?.error) toast(payload.error, "error");
+          if (payload?.message) {
+            upsertMessage(payload.message);
+            return true;
+          }
+          toast(payload?.error || "Message deletion failed", "error");
+          return false;
         } catch {
           toast("Message deletion failed", "error");
+          return false;
         }
-      } else {
+      }
+      try {
         const { message } = await api.deleteMessage(messageId);
         upsertMessage(message);
+        return true;
+      } catch (error) {
+        toast(error?.message || "Message deletion failed", "error");
+        return false;
       }
     },
     [socket, upsertMessage]
@@ -863,7 +890,9 @@ function Shell() {
     [refreshBlocks]
   );
 
-  const handleReport = useCallback((messageId) => setReportMessageId(messageId), []);
+  const handleReport = useCallback((messageId) => {
+    setReportMessageId({ messageId, channelId: activeIdRef.current });
+  }, []);
 
   // ---- read state + per-conversation mute ----
   const handleMarkRead = useCallback(async (channelId) => {
@@ -1087,6 +1116,7 @@ function Shell() {
   const inboxPending = !channelsLoaded && !channelsError;
   const messages = activeId ? messagesByChannel[activeId] ?? [] : [];
   const typingUsers = activeId ? typingByChannel[activeId] ?? [] : [];
+  const reportChannel = reportMessageId ? channels.find((channel) => channel.id === reportMessageId.channelId) : null;
   const reminderButton = reminders.length > 0 && (
     <button type="button" className="mx-3 mb-2 flex min-h-9 items-center gap-2 rounded-lg border border-warn/30 px-2.5 text-left text-xs font-semibold text-warn"
       onClick={() => setFollowUps({ view: "reminders" })}>
@@ -1169,10 +1199,8 @@ function Shell() {
             setFollowUpContext((current) => current?.id === id && current.ownerId === user.id ? { ...note, ownerId: user.id } : current);
             refreshReminders();
           }}
-          onUpdateDecision={async (id, change) => {
-            const { decision } = await api.updateDecisionTask(id, change);
-            applyDecision(decision);
-          }}
+          onMarkDecision={handleMarkDecision}
+          onUpdateDecision={handleUpdateDecision}
           onJumpToMessage={jumpToMessage}
           unreadAnchor={unreadAnchor && unreadAnchor.channelId === activeId ? unreadAnchor : null}
           onOpenImage={openLightbox}
@@ -1310,10 +1338,15 @@ function Shell() {
       )}
       {digestOpen && <CatchUpDigest socket={socket} onClose={() => setDigestOpen(false)}
         onJump={jumpToMessage} onFollowUp={(noteId) => setFollowUps({ noteId })} />}
-      {reportMessageId && <ReportMessageDialog onClose={() => setReportMessageId(null)} onSubmit={async (reason) => {
-        await api.reportMessage(reportMessageId, reason);
-        toast("Message reported to moderators", "success");
-      }} />}
+      {reportMessageId && <ReportMessageDialog
+        isGroup={!!reportChannel?.isGroup}
+        groupName={reportChannel?.name}
+        onClose={() => setReportMessageId(null)}
+        onSubmit={async (reason) => {
+          await api.reportMessage(reportMessageId.messageId, reason);
+          toast(reportChannel?.isGroup ? "Report sent to group admins and moderators" : "Report sent to moderators", "success");
+        }}
+      />}
       {shortcutsOpen && <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />}
       <ConfirmDialog />
       <Toaster />

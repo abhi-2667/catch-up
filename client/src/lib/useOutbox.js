@@ -4,11 +4,23 @@ import { listOutbox, saveOutbox, removeOutbox } from "./outbox.js";
 import { sendMessage } from "./messageDelivery";
 
 function placeholder(entry) {
-  const { ownerId, clientId, channelId, content, replyTo, createdAt, file, attachment, failure } = entry;
+  const { ownerId, clientId, channelId, content, replyTo, createdAt, file, attachment, poll, failure } = entry;
+  const pendingPoll = poll
+    ? {
+        question: poll.question,
+        closedAt: null,
+        options: (poll.options ?? []).map((text, index) => ({
+          id: `temp-option:${clientId}:${index}`,
+          text,
+          order: index,
+        })),
+        votes: [],
+      }
+    : undefined;
   return {
     id: "temp:" + clientId, clientId, channelId, content, replyTo, createdAt, updatedAt: createdAt,
     senderId: ownerId, sender: { id: ownerId }, reactions: [],
-    pending: !failure, failed: !!failure, attachment,
+    pending: !failure, failed: !!failure, attachment, poll: pendingPoll,
     queuedFileName: !attachment ? file?.name : null, outboxError: failure,
   };
 }
@@ -51,6 +63,7 @@ export function useOutbox(ownerId, socket, connected, onQueued, onAcked, onDisca
           content: entry.content,
           replyToId: entry.replyTo?.id,
           attachment,
+          ...(entry.poll ? { poll: entry.poll } : {}),
         }).catch(() => undefined);
         if (!alive || !result || result.retryable) break;
         if ("error" in result) {
@@ -92,8 +105,11 @@ export function useOutbox(ownerId, socket, connected, onQueued, onAcked, onDisca
   }, [ownerId, socket, connected, onQueued, onAcked]);
 
   const queue = useCallback(async (message, file) => {
-    const { clientId, channelId, content, replyTo, createdAt } = message;
-    const entry = { ownerId, clientId, channelId, content, replyTo, createdAt, file };
+    const { clientId, channelId, content, replyTo, createdAt, poll } = message;
+    const entry = {
+      ownerId, clientId, channelId, content, replyTo, createdAt, file,
+      ...(poll ? { poll } : {}),
+    };
     await saveOutbox(entry);
     onQueued(placeholder(entry));
     schedule.current();

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Flag, Pencil, X } from "lucide-react";
 import { api } from "../api.js";
 import DecisionResolution from "./DecisionResolution.jsx";
@@ -8,6 +8,7 @@ import { formatDueDate, localDay } from "./FollowUpSchedule.jsx";
 export function useGroupDecisions(channelId, socket) {
   const [result, setResult] = useState({ channelId: null, items: null, error: "" });
   const [version, setVersion] = useState(0);
+  const refresh = useCallback(() => setVersion((value) => value + 1), []);
 
   useEffect(() => {
     if (!channelId) return;
@@ -22,18 +23,18 @@ export function useGroupDecisions(channelId, socket) {
 
   useEffect(() => {
     if (!channelId) return;
-    const refresh = (event) => {
-      if (!event || event.channelId === channelId || event.channel?.id === channelId) setVersion((value) => value + 1);
+    const onEvent = (event) => {
+      if (!event || event.channelId === channelId || event.channel?.id === channelId) refresh();
     };
     const events = ["message:decision", "message_deleted", "message_updated", "channel:updated", "connect"];
-    events.forEach((event) => socket?.on(event, refresh));
-    return () => events.forEach((event) => socket?.off(event, refresh));
-  }, [channelId, socket]);
+    events.forEach((event) => socket?.on(event, onEvent));
+    return () => events.forEach((event) => socket?.off(event, onEvent));
+  }, [channelId, socket, refresh]);
 
   return {
     items: result.channelId === channelId ? result.items : null,
     error: result.channelId === channelId ? result.error : "",
-    refresh: () => setVersion((value) => value + 1),
+    refresh,
   };
 }
 
@@ -49,7 +50,7 @@ export function decisionDetails(item) {
   ].filter(Boolean).join(" · ");
 }
 
-function DecisionCard({ item, channel, meId, canManageGroup, onJump, refresh }) {
+function DecisionCard({ item, channel, meId, canManageGroup, onUpdateDecision, onJump, refresh }) {
   const [editing, setEditing] = useState(false);
   const [ownerId, setOwnerId] = useState("");
   const [dueOn, setDueOn] = useState("");
@@ -72,7 +73,8 @@ function DecisionCard({ item, channel, meId, canManageGroup, onJump, refresh }) 
     setBusy(true);
     setError("");
     try {
-      await api.updateDecisionTask(item.id, change);
+      if (onUpdateDecision) await onUpdateDecision(item.id, change);
+      else await api.updateDecisionTask(item.id, change);
       setEditing(false);
       refresh();
     } catch (failure) {
@@ -119,9 +121,11 @@ function DecisionCard({ item, channel, meId, canManageGroup, onJump, refresh }) 
                 <Pencil size={14} aria-hidden="true" /> {hasTask ? "Edit assignment" : "Assign owner and deadline"}
               </button>}
             </div>
-            <DecisionResolution key={item.id + ":" + (item.decisionOwnerId ?? "")} completed={!!item.decisionCompletedAt}
-              canResolve={canComplete} outcome={item.decisionOutcome} onSave={async (change) => {
-                await api.updateDecisionTask(item.id, change);
+            <DecisionResolution key={[item.id, item.decisionOwnerId ?? "", item.decisionCompletedAt ?? "", item.decisionOutcome ?? ""].join(":")}
+              completed={!!item.decisionCompletedAt} canResolve={canComplete} outcome={item.decisionOutcome}
+              onSave={async (change) => {
+                if (onUpdateDecision) await onUpdateDecision(item.id, change);
+                else await api.updateDecisionTask(item.id, change);
                 refresh();
               }} />
           </>
@@ -135,7 +139,7 @@ function DecisionCard({ item, channel, meId, canManageGroup, onJump, refresh }) 
   );
 }
 
-export default function GroupDecisions({ channel, summary, onJump, onClose, meId, canManageGroup }) {
+export default function GroupDecisions({ channel, summary, onUpdateDecision, onJump, onClose, meId, canManageGroup }) {
   const { items: decisions, error, refresh } = summary;
   const decisionSections = [
     { title: "Open decisions", items: decisions?.filter((item) => !item.decisionCompletedAt) ?? [] },
@@ -162,7 +166,7 @@ export default function GroupDecisions({ channel, summary, onJump, onClose, meId
           <div className="min-w-0 flex-1">
             <h2 className="font-display text-xl font-semibold">Group decisions</h2>
             <p className="truncate text-sm text-muted">{channel.name}</p>
-            <p className="mt-1 text-xs text-muted">{canManageGroup ? "You’re a group lead. Assign decisions and manage deadlines." : "Group leads assign decisions. Assigned members publish outcomes for everyone."}</p>
+            <p className="mt-1 text-xs text-muted">{canManageGroup ? "You’re a group lead. Assign an owner and deadline; owners publish the outcome for everyone." : "Group leads assign decisions. Assigned members publish outcomes visible to the whole group."}</p>
           </div>
           <button ref={closeButton} type="button" className="icon-btn" aria-label="Close group decisions" onClick={onClose}><X size={18} /></button>
         </header>
@@ -178,7 +182,8 @@ export default function GroupDecisions({ channel, summary, onJump, onClose, meId
                 <h3 className="mb-2 flex items-center justify-between text-xs font-semibold text-muted">{title}<span className="rounded-full bg-panel px-2 py-0.5 text-ink">{items.length}</span></h3>
                 <ul className="space-y-2">
                   {items.map((item) => <DecisionCard key={item.id} item={item} channel={channel} meId={meId}
-                    canManageGroup={canManageGroup} refresh={refresh} onJump={() => { onClose(); onJump(channel.id, item.id); }} />)}
+                    canManageGroup={canManageGroup} onUpdateDecision={onUpdateDecision}
+                    refresh={refresh} onJump={() => { onClose(); onJump(channel.id, item.id); }} />)}
                 </ul>
               </section>
             ))}

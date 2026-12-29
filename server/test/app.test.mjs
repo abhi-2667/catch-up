@@ -1342,6 +1342,8 @@ test("polls: send, vote (move + withdraw), live fan-out, close gating, sidebar p
   );
   const closed = await api(`/api/messages/${sent.id}/poll/close`, { method: "POST", token: tokA, body: { closed: true } });
   assert.ok(closed.poll.closedAt, "creator closes");
+  const closedAgain = await api(`/api/messages/${sent.id}/poll/close`, { method: "POST", token: tokA, body: { closed: true } });
+  assert.equal(closedAgain.poll.closedAt, closed.poll.closedAt, "repeated close keeps the original timestamp");
   await assert.rejects(
     api(`/api/messages/${sent.id}/poll/vote`, { method: "POST", token: tokB, body: { optionId: optR.id } }),
     /400/,
@@ -1887,6 +1889,8 @@ test("decision assignments and the catch-up digest respect membership and owners
     method: "POST", token: organizer.token, body: { name: "Digest work", memberIds: [assignee.user.id, peer.user.id] },
   });
   const socket = await connect(organizer.token);
+  const decisionEvents = [];
+  socket.on("message:decision", (event) => decisionEvents.push(event));
   const first = await emitAck(socket, "send_message", { channelId: channel.id, content: "Draft approved", clientId: randomUUID() });
   const next = await emitAck(socket, "send_message", { channelId: channel.id, content: "Publish tomorrow", clientId: randomUUID() });
   assert.ok(first.id && next.id);
@@ -1982,6 +1986,8 @@ test("decision assignments and the catch-up digest respect membership and owners
 
   await assert.rejects(api(taskPath, { method: "PUT", token: peer.token, body: { done: true, outcome: "Not authorized" } }), /403/);
   await assert.rejects(api(taskPath, { method: "PUT", token: assignee.token, body: { outcome: "No completion" } }), /400/);
+  await assert.rejects(api(taskPath, { method: "PUT", token: assignee.token, body: { done: true } }), /400/, "completing requires an outcome");
+  assert.equal((await prisma.message.findUniqueOrThrow({ where: { id: first.id } })).decisionCompletedAt, null);
   const outcome = "Publish the approved draft tomorrow.";
   const complete = await api(taskPath, { method: "PUT", token: assignee.token, body: { done: true, outcome } });
   assert.ok(complete.decision.decisionCompletedAt);
@@ -1999,9 +2005,13 @@ test("decision assignments and the catch-up digest respect membership and owners
   assert.equal(reassigned.decisions[0].decisionOwnerId, peer.user.id);
   assert.equal(reassigned.decisions[0].decisionCompletedAt, null);
   assert.equal(reassigned.decisions[0].decisionOutcome, null);
+  decisionEvents.length = 0;
   await api("/api/channels/" + channel.id + "/members/" + peer.user.id, { method: "DELETE", token: organizer.token });
   const after = await api("/api/messages/" + channel.id + "/decisions", { token: organizer.token });
   assert.equal(after.decisions[0].decisionOwnerId, null);
+  await delay(200);
+  assert.ok(decisionEvents.some((event) => event.id === first.id && event.decisionOwnerId === null),
+    "remaining members are told the removed member’s assignment was cleared");
   await assert.rejects(api(taskPath, { method: "PUT", token: peer.token, body: { done: true } }), /404/);
   await api(markedPath, { method: "PUT", token: organizer.token, body: { marked: false } });
   const stored = await prisma.message.findUniqueOrThrow({ where: { id: first.id } });
@@ -2029,9 +2039,23 @@ test("server moderators can review reports without joining a private group and r
   const message = await emitAck(socket, "send_message", {
     channelId: channel.id, content: "Reported content", clientId: randomUUID(), attachment,
   });
+  const adminSocket = await connect(admin.token);
+  const authorNotices = [];
+  const adminNotices = [];
+  socket.on("report:updated", (event) => authorNotices.push(event));
+  adminSocket.on("report:updated", (event) => adminNotices.push(event));
   const reported = await Promise.all([firstReporter, secondReporter].map(({ token }) =>
     api("/api/messages/" + message.id + "/report", { method: "POST", token, body: { reason: "Spam or scam" } })));
   const [first, second] = reported.map(({ report }) => report);
+  await delay(150);
+  assert.ok(authorNotices.some((event) => event.channelId === channel.id && event.action === "created"),
+    "group admins are notified of new reports");
+  assert.ok(adminNotices.some((event) => event.channelId === channel.id && event.action === "created"),
+    "server moderators are notified of new reports");
+  const groupReports = await api("/api/channels/" + channel.id + "/reports", { token: author.token });
+  assert.ok(groupReports.reports.some((report) =>
+    report.id === first.id && report.reason === "Spam or scam" && report.message.attachment?.name === "reported.txt"),
+  "group report list carries the reason and reported attachment details");
   await assert.rejects(api("/api/admin/reports", { token: author.token }), /403/);
   await assert.rejects(api("/api/messages/" + channel.id, { token: admin.token }), /403/);
   const list = await api("/api/admin/reports", { token: admin.token });
@@ -2048,6 +2072,11 @@ test("server moderators can review reports without joining a private group and r
   const resolved = await api(resolvePath, { method: "POST", token: admin.token });
   assert.equal(resolved.report.status, "RESOLVED");
   assert.equal(resolved.report.reviewedById, admin.user.id);
+  await delay(150);
+  assert.ok(authorNotices.some((event) => event.channelId === channel.id && event.action === "resolved"),
+    "group admins are notified when a report is resolved");
+  assert.ok(adminNotices.some((event) => event.channelId === channel.id && event.action === "resolved"),
+    "moderators are notified when a report is resolved");
   const replay = await api(resolvePath, { method: "POST", token: admin.token });
   assert.equal(replay.report.reviewedAt, resolved.report.reviewedAt);
   assert.equal((await prisma.messageReport.findUniqueOrThrow({ where: { id: second.id } })).status, "RESOLVED");
@@ -2060,5 +2089,24 @@ test("server moderators can review reports without joining a private group and r
   await api("/api/admin/reports/" + dismissedReport.id + "/dismiss", { method: "POST", token: admin.token });
   await assert.rejects(api("/api/admin/reports/" + dismissedReport.id + "/resolve", { method: "POST", token: admin.token }), /409/);
   assert.equal((await prisma.message.findUniqueOrThrow({ where: { id: kept.id } })).isDeleted, false);
+
+  // Deleting a reported message settles every open report on it and pings reviewers.
+  const reporterSocket = await connect(firstReporter.token);
+  const doomed = await emitAck(reporterSocket, "send_message", {
+    channelId: channel.id, content: "Reported then deleted", clientId: randomUUID(),
+  });
+  const { report: openReport } = await api("/api/messages/" + doomed.id + "/report", {
+    method: "POST", token: secondReporter.token, body: { reason: "Other" },
+  });
+  authorNotices.length = 0;
+  await api("/api/messages/" + doomed.id, { method: "DELETE", token: author.token });
+  const settled = await prisma.messageReport.findUniqueOrThrow({ where: { id: openReport.id } });
+  assert.equal(settled.status, "RESOLVED");
+  assert.equal(settled.reviewedById, author.user.id);
+  await delay(150);
+  assert.ok(authorNotices.some((event) => event.channelId === channel.id && event.messageId === doomed.id),
+    "deleting a reported message notifies reviewers to refresh");
+  reporterSocket.close();
+  adminSocket.close();
   socket.close();
 });

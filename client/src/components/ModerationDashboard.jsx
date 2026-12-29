@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, Check, Download, Flag, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { api } from "../api.js";
+import { useSocket } from "../context/SocketContext.jsx";
 import { confirmDialog } from "../lib/confirm.js";
-import AppFooter from "./AppFooter.jsx";
 
 const tabs = [["OPEN", "Open"], ["RESOLVED", "Removed"], ["DISMISSED", "Dismissed"]];
 
 export default function ModerationDashboard({ onBack }) {
+  const { socket } = useSocket() ?? {};
   const [status, setStatus] = useState("OPEN");
   const [reports, setReports] = useState([]);
   const [counts, setCounts] = useState({});
@@ -48,6 +49,19 @@ export default function ModerationDashboard({ onBack }) {
     setAttempt((value) => value + 1);
   }
 
+  useEffect(() => {
+    if (!socket) return;
+    const onReportUpdated = () => {
+      setCursor(null);
+      setReports([]);
+      setNextCursor(null);
+      setPending(true);
+      setAttempt((value) => value + 1);
+    };
+    socket.on("report:updated", onReportUpdated);
+    return () => socket.off("report:updated", onReportUpdated);
+  }, [socket]);
+
   async function review(report, remove) {
     if (busy) return;
     if (remove && !report.message.isDeleted && !await confirmDialog({
@@ -68,8 +82,8 @@ export default function ModerationDashboard({ onBack }) {
   }
 
   return (
-    <div className="slim-scroll flex h-full flex-col overflow-y-auto bg-app text-ink">
-      <main className="mx-auto w-full max-w-4xl flex-1 px-4 pb-12 pt-6 sm:px-8 sm:pt-10">
+    <main className="slim-scroll h-full overflow-y-auto bg-app text-ink">
+      <div className="mx-auto max-w-4xl px-4 pb-12 pt-6 sm:px-8 sm:pt-10">
         <button type="button" className="btn-quiet -ml-2" onClick={onBack}><ArrowLeft size={17} /> Back to inbox</button>
         <header className="mt-4 flex items-start gap-3">
           <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-accent-surface text-accent-text"><ShieldCheck size={23} aria-hidden="true" /></span>
@@ -127,8 +141,7 @@ export default function ModerationDashboard({ onBack }) {
             {pending ? "Loading reports…" : "Load more reports"}
           </button>}
         </section>
-      </main>
-      <AppFooter innerClassName="max-w-4xl px-4 sm:px-8" />
-    </div>
+      </div>
+    </main>
   );
 }

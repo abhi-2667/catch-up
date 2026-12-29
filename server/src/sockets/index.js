@@ -364,7 +364,7 @@ export function registerSocketHandlers(io) {
           data: deletedMessageData(),
           include: messageInclude,
         });
-        const payload = await notifyMessageDeleted(io, existing, updated);
+        const payload = await notifyMessageDeleted(io, existing, updated, userId);
         if (typeof ack === "function") ack(payload);
       } catch (e) {
         console.error("delete_message failed", e);

@@ -11,7 +11,9 @@ export default function PollCard({ msg, mine, meId, onVote, onClosePoll, canClos
   const total = votes.length;
   const myVote = votes.find((v) => v.userId === meId)?.optionId ?? null;
   const closed = !!poll.closedAt;
-  const interactive = !closed && !msg.pending && !msg.failed && !busy;
+  const pending = !!msg.pending || !!msg.failed;
+  const interactive = !closed && !pending && !busy;
+  const canToggle = canClose && !pending;
 
   const counts = new Map(options.map((o) => [o.id, 0]));
   for (const v of votes) counts.set(v.optionId, (counts.get(v.optionId) ?? 0) + 1);
@@ -21,6 +23,16 @@ export default function PollCard({ msg, mine, meId, onVote, onClosePoll, canClos
     setBusy(true);
     try {
       await onVote?.(msg.id, optionId);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleClosed(next) {
+    if (!canToggle || busy || pending) return;
+    setBusy(true);
+    try {
+      await onClosePoll?.(msg.id, next);
     } finally {
       setBusy(false);
     }
@@ -104,22 +116,26 @@ export default function PollCard({ msg, mine, meId, onVote, onClosePoll, canClos
         </span>
         <span className="flex items-center gap-2">
           {closed && <Lock size={11} className="shrink-0" aria-label="Poll closed" />}
-          {!closed && canClose && (
+          {!closed && canToggle && (
             <button
               type="button"
-              onClick={() => onClosePoll?.(msg.id, true)}
-              className={`rounded px-1 py-0.5 font-sans text-[10px] font-semibold normal-case tracking-normal ${
+              onClick={() => toggleClosed(true)}
+              disabled={!!busy}
+              aria-busy={busy || undefined}
+              className={`rounded px-1 py-0.5 font-sans text-[10px] font-semibold normal-case tracking-normal disabled:cursor-wait disabled:opacity-60 ${
                 mine ? "text-on-accent/85 hover:underline" : "text-danger hover:underline"
               }`}
             >
               Close poll
             </button>
           )}
-          {closed && canClose && (
+          {closed && canToggle && (
             <button
               type="button"
-              onClick={() => onClosePoll?.(msg.id, false)}
-              className={`rounded px-1 py-0.5 font-sans text-[10px] font-semibold normal-case tracking-normal hover:underline ${
+              onClick={() => toggleClosed(false)}
+              disabled={!!busy}
+              aria-busy={busy || undefined}
+              className={`rounded px-1 py-0.5 font-sans text-[10px] font-semibold normal-case tracking-normal hover:underline disabled:cursor-wait disabled:opacity-60 ${
                 mine ? "text-on-accent/85" : "text-accent-text"
               }`}
             >

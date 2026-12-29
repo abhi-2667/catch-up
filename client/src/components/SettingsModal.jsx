@@ -26,7 +26,6 @@ import { notificationsState, enableNotifications, disableNotifications } from ".
 import { profileLink } from "../lib/profileLink.js";
 import { isMuted, setMuted } from "../lib/sound.js";
 import { getTheme, setTheme } from "../lib/theme.js";
-import AppFooter from "./AppFooter.jsx";
 import Avatar from "./Avatar.jsx";
 
 /* ------------------------------------------------------------------ */
@@ -909,8 +908,8 @@ export default function SettingsModal({
   );
 
   return (
-    <div className="slim-scroll flex h-full flex-col overflow-y-auto bg-app">
-      <main className="mx-auto w-full max-w-5xl flex-1 px-3 py-5 sm:px-8 sm:py-9" aria-labelledby="settings-title">
+    <main className="slim-scroll h-full overflow-y-auto bg-app" aria-labelledby="settings-title">
+      <div className="mx-auto w-full max-w-5xl px-3 py-5 sm:px-8 sm:py-9">
         <button type="button" onClick={onClose} aria-label="Back to chats" className="btn-quiet -ml-2 mb-3">
           <ArrowLeft size={16} aria-hidden="true" /> Back to inbox
         </button>
@@ -924,8 +923,7 @@ export default function SettingsModal({
             {body}
           </section>
         </div>
-      </main>
-      <AppFooter innerClassName="max-w-5xl px-3 sm:px-8" />
-    </div>
+      </div>
+    </main>
   );
 }

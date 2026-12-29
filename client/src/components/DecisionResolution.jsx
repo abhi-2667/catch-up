@@ -44,7 +44,7 @@ export default function DecisionResolution({ completed, canResolve, outcome, onS
             <textarea className="field min-h-20 resize-y text-sm text-ink" value={draft} maxLength={1000}
               onChange={(event) => setDraft(event.target.value)} placeholder="What did you decide?" required autoFocus disabled={busy} />
           </label>
-          <p className="text-xs text-muted">Everyone in this group can see the outcome.</p>
+          <p className="text-xs text-muted">The outcome is visible to everyone in this group, including the group lead.</p>
           <div className="flex flex-wrap gap-2">
             <button type="submit" className="btn-primary min-h-9" disabled={busy || !draft.trim()}>{busy ? "Publishing…" : "Publish decision"}</button>
             <button type="button" className="btn-ghost min-h-9" disabled={busy} onClick={() => { setEditing(false); setError(""); }}>Cancel</button>

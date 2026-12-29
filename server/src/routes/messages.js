@@ -6,6 +6,7 @@ import { markChannelRead } from "../receipts.js";
 import { deliverToChannel } from "../fanout.js";
 import { canModerate, syncMentions, pollInclude } from "../messageOps.js";
 import { messageInclude, deletedMessageData, notifyMessageDeleted } from "../messageDeletion.js";
+import { notifyReportUpdated } from "../reportOps.js";
 import { directConversationBlocked } from "../social.js";
 import { decisionFields, decisionMembership, decisionSelect } from "../decisionOps.js";
 import {
@@ -415,6 +416,9 @@ router.put("/:messageId/decision-task", validate({ params: messageParams, body: 
     if (done !== undefined && !effectiveOwner && !effectiveDueOn && !decision.decisionCompletedAt) {
       return { error: "Set an owner or deadline before completing a decision.", status: 400 };
     }
+    if (done === true && !outcome) {
+      return { error: "Add an outcome before completing the decision.", status: 400 };
+    }
     if (ownerId && !await tx.channelMember.findFirst({
       where: { channelId: decision.channelId, userId: ownerId, hiddenAt: null }, select: { id: true },
     })) return { error: "Choose a current group member.", status: 400 };
@@ -524,7 +528,7 @@ router.delete("/:messageId", validate({ params: messageParams }), async (req, re
     data: deletedMessageData(),
     include: messageInclude,
   });
-  await notifyMessageDeleted(getIo(req), existing, updated);
+  await notifyMessageDeleted(getIo(req), existing, updated, meId);
   res.json({ message: updated });
 });
 
@@ -571,6 +575,7 @@ router.post("/:messageId/report", validate({ params: messageParams, body: report
     const report = await prisma.messageReport.create({
       data: { messageId, reporterId: meId, reason: reason || null },
     });
+    await notifyReportUpdated(getIo(req), message.channelId, { reportId: report.id, action: "created" });
     res.status(201).json({ report });
   } catch (e) {
     // one report per member per message — re-reporting is a no-op
@@ -624,34 +629,41 @@ router.post("/:messageId/poll/vote", validate({ params: messageParams, body: pol
   });
   if (!message || message.isDeleted) return res.status(404).json({ error: "Message not found." });
   if (!(await ensureMember(meId, message.channelId))) return res.status(403).json({ error: "Not a member." });
-  const poll = await prisma.poll.findUnique({
-    where: { messageId },
-    include: { options: { select: { id: true } } },
-  });
-  if (!poll) return res.status(404).json({ error: "No poll on this message." });
-  if (poll.closedAt) return res.status(400).json({ error: "This poll is closed." });
-  if (!poll.options.some((o) => o.id === optionId)) {
-    return res.status(400).json({ error: "Unknown poll option." });
-  }
-  // one vote per person: clicking a different option MOVES the vote,
-  // clicking your own choice again WITHDRAWS it (unique pollId+userId)
-  const mine = await prisma.pollVote.findUnique({
-    where: { pollId_userId: { pollId: poll.id, userId: meId } },
-    select: { optionId: true },
-  });
-  if (mine?.optionId === optionId) {
-    await prisma.pollVote.delete({
-      where: { pollId_userId: { pollId: poll.id, userId: meId } },
+  const result = await prisma.$transaction(async (tx) => {
+    // Serialize votes with close/reopen so a ballot can't land on a poll
+    // while it is being closed.
+    await tx.$queryRaw`SELECT "id" FROM "Poll" WHERE "messageId" = ${messageId} FOR UPDATE`;
+    const poll = await tx.poll.findUnique({
+      where: { messageId },
+      include: { options: { select: { id: true } } },
     });
-  } else {
-    await prisma.pollVote.upsert({
+    if (!poll) return { status: 404, error: "No poll on this message." };
+    if (poll.closedAt) return { status: 400, error: "This poll is closed." };
+    if (!poll.options.some((o) => o.id === optionId)) {
+      return { status: 400, error: "Unknown poll option." };
+    }
+    // one vote per person: clicking a different option MOVES the vote,
+    // clicking your own choice again WITHDRAWS it (unique pollId+userId)
+    const mine = await tx.pollVote.findUnique({
       where: { pollId_userId: { pollId: poll.id, userId: meId } },
-      create: { pollId: poll.id, optionId, userId: meId },
-      update: { optionId },
+      select: { optionId: true },
     });
-  }
-  const fresh = await prisma.poll.findUnique({ where: { id: poll.id }, include: pollInclude.include });
-  const payload = { messageId, channelId: message.channelId, poll: fresh };
+    if (mine?.optionId === optionId) {
+      await tx.pollVote.delete({
+        where: { pollId_userId: { pollId: poll.id, userId: meId } },
+      });
+    } else {
+      await tx.pollVote.upsert({
+        where: { pollId_userId: { pollId: poll.id, userId: meId } },
+        create: { pollId: poll.id, optionId, userId: meId },
+        update: { optionId },
+      });
+    }
+    const fresh = await tx.poll.findUnique({ where: { id: poll.id }, include: pollInclude.include });
+    return { poll: fresh };
+  });
+  if (result.error) return res.status(result.status).json({ error: result.error });
+  const payload = { messageId, channelId: message.channelId, poll: result.poll };
   await deliverToChannel(getIo(req), message.channelId, "poll_updated", payload);
   res.json(payload);
 });
@@ -673,11 +685,19 @@ router.post("/:messageId/poll/close", validate({ params: messageParams, body: po
   if (poll.creatorId !== meId && !(await canModerate(meId, message))) {
     return res.status(403).json({ error: "Only the poll creator can do that." });
   }
-  const updated = await prisma.poll.update({
-    where: { messageId },
-    data: closed ? { closedAt: new Date() } : { closedAt: null },
-    include: pollInclude.include,
+  const updated = await prisma.$transaction(async (tx) => {
+    // Serialize with votes so closing cannot race a last-second ballot.
+    await tx.$queryRaw`SELECT "id" FROM "Poll" WHERE "messageId" = ${messageId} FOR UPDATE`;
+    const current = await tx.poll.findUnique({ where: { messageId }, select: { id: true, closedAt: true } });
+    if (!current) return null;
+    return tx.poll.update({
+      where: { id: current.id },
+      // Repeating close keeps the original timestamp (idempotent retries).
+      data: { closedAt: closed ? (current.closedAt ?? new Date()) : null },
+      include: pollInclude.include,
+    });
   });
+  if (!updated) return res.status(404).json({ error: "No poll on this message." });
   const payload = { messageId, channelId: message.channelId, poll: updated };
   await deliverToChannel(getIo(req), message.channelId, "poll_updated", payload);
   res.json(payload);

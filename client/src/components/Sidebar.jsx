@@ -465,7 +465,9 @@ export default function Sidebar({
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[12px] font-semibold text-ink">{c.isGroup ? c.name : `@${c.peer?.username ?? c.name}`}</span>
                     <span className="block truncate text-[11px] text-muted">
-                      {c.lastMessage?.content || "Sent you messages"}
+                      {c.lastMessage?.content
+                        || (c.lastMessage?.poll ? "📊 " + c.lastMessage.poll.question
+                          : c.lastMessage?.attachment ? "Attachment" : "Sent you messages")}
                     </span>
                   </span>
                   {hasUnread && (

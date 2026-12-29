@@ -7,6 +7,8 @@ import { refreshFullyRead, grantHistoryReceipts } from "../receipts.js";
 import { deliverToChannel, getUserSocketIds } from "../fanout.js";
 import { resolveStoredUpload, ownsUpload } from "../uploads.js";
 import { pollInclude } from "../messageOps.js";
+import { decisionSelect } from "../decisionOps.js";
+import { notifyReportUpdated } from "../reportOps.js";
 import { viewerContext, maskPresence } from "../social.js";
 import {
   validate,
@@ -666,12 +668,16 @@ router.delete("/:channelId/members/:userId", validate({ params: channelMemberPar
       const members = await tx.channelMember.count({ where: { channelId } });
       if (admins <= 1 && members > 1) return { status: 400, error: "Promote another admin before leaving." };
     }
+    const affectedDecisions = await tx.message.findMany({
+      where: { channelId, decisionOwnerId: userId, decisionAt: { not: null }, isDeleted: false },
+      select: { id: true },
+    });
     await tx.channelMember.delete({ where: { id: target.id } });
     await tx.message.updateMany({
       where: { channelId, decisionOwnerId: userId },
       data: { decisionOwnerId: null },
     });
-    return { ok: true };
+    return { ok: true, affectedDecisionIds: affectedDecisions.map((message) => message.id) };
   });
   if (removed.error) return res.status(removed.status).json({ error: removed.error });
   const io = getIo(req);
@@ -681,6 +687,15 @@ router.delete("/:channelId/members/:userId", validate({ params: channelMemberPar
     // misbehaving client that ignores "channel:removed" stops receiving
     // live messages/typing/receipts right here
     for (const sid of getUserSocketIds(userId)) io.sockets.sockets.get(sid)?.leave(channelId);
+  }
+  if (io && removed.affectedDecisionIds?.length) {
+    const decisions = await prisma.message.findMany({
+      where: { id: { in: removed.affectedDecisionIds } },
+      select: decisionSelect,
+    });
+    for (const decision of decisions) {
+      await deliverToChannel(io, channelId, "message:decision", decision);
+    }
   }
   // someone leaving can complete reads (fewer people left to read)
   const freshFlips = await refreshFullyRead(channelId);
@@ -783,6 +798,8 @@ router.get("/:channelId/reports", validate({ params: channelParams }), async (re
           isDeleted: true,
           createdAt: true,
           sender: { select: { id: true, username: true } },
+          attachment: { select: { name: true, mimeType: true, size: true } },
+          poll: { select: { question: true } },
         },
       },
     },
@@ -810,6 +827,7 @@ router.post("/:channelId/reports/:reportId/dismiss", validate({ params: channelR
     data: { status: "DISMISSED", reviewedAt: new Date(), reviewedById: meId },
   });
   const updated = await prisma.messageReport.findUnique({ where: { id: report.id } });
+  await notifyReportUpdated(getIo(req), channelId, { reportId: report.id, action: "dismissed" });
   res.json({ report: updated });
 });
 
