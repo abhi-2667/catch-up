@@ -16,6 +16,7 @@ import {
   socketChannel,
   socketChannelCreated,
 } from "../validation.js";
+import { guard } from "./guard.js";
 
 export { getOnlineUserIds };
 
@@ -156,7 +157,7 @@ export function registerSocketHandlers(io) {
     // Membership is required: rooms carry live messages/typing/receipts, so
     // a guessed or stale channel id must not be enough to eavesdrop.
     // (Registered synchronously — the await lives inside the handler.)
-    socket.on("join_room", async (channelId) => {
+    socket.on("join_room", guard("join_room", async (channelId) => {
       if (typeof channelId !== "string" || !channelId) return;
       if (tooManyEvents(userId, "join", 100, 10_000)) return;
       try {
@@ -164,13 +165,13 @@ export function registerSocketHandlers(io) {
       } catch (e) {
         console.error("join_room failed", e);
       }
-    });
+    }));
 
     socket.on("leave_room", (channelId) => {
       if (typeof channelId === "string") socket.leave(channelId);
     });
 
-    socket.on("send_message", async (raw, ack) => {
+    socket.on("send_message", guard("send_message", async (raw, ack) => {
       // every early-return acks an { error } so the client fails fast
       // (instant red "not delivered") instead of waiting out the 8s timeout
       const fail = (error, meta) => {
@@ -288,13 +289,13 @@ export function registerSocketHandlers(io) {
         console.error("send_message failed", e);
         if (!committed) fail("Send failed — try again.", { retryable: true });
       }
-    });
+    }));
 
     function fanOutChannel(channelId, event, payload) {
       return deliverToChannel(io, channelId, event, payload);
     }
 
-    socket.on("edit_message", async (raw, ack) => {
+    socket.on("edit_message", guard("edit_message", async (raw, ack) => {
       // every rejection acks so the client shows an instant error instead of
       // hanging out the 8s timeout wondering what happened
       const fail = (error) => {
@@ -332,9 +333,9 @@ export function registerSocketHandlers(io) {
         console.error("edit_message failed", e);
         fail("Edit failed — try again.");
       }
-    });
+    }));
 
-    socket.on("delete_message", async (raw, ack) => {
+    socket.on("delete_message", guard("delete_message", async (raw, ack) => {
       const fail = (error) => {
         if (typeof ack === "function") ack({ error });
       };
@@ -369,9 +370,9 @@ export function registerSocketHandlers(io) {
         console.error("delete_message failed", e);
         fail("Delete failed — try again.");
       }
-    });
+    }));
 
-    socket.on("toggle_reaction", async (raw, ack) => {
+    socket.on("toggle_reaction", guard("toggle_reaction", async (raw, ack) => {
       if (tooManyEvents(userId, "reaction", 60, 10_000)) {
         if (typeof ack === "function") ack({ error: "Too many reactions — slow down." });
         return;
@@ -411,7 +412,7 @@ export function registerSocketHandlers(io) {
       } catch (e) {
         console.error("toggle_reaction failed", e);
       }
-    });
+    }));
 
     // Relay typing to every member exactly once. exceptSocketId keeps the
     // sender's own socket out of the room copy (as socket.to() did before);
@@ -421,7 +422,7 @@ export function registerSocketHandlers(io) {
       return deliverToChannel(io, channelId, "typing", payload, { exceptSocketId: socket.id });
     }
 
-    socket.on("typing_start", async (raw) => {
+    socket.on("typing_start", guard("typing_start", async (raw) => {
       if (tooManyEvents(userId, "typing", 30, 5_000)) return;
       const parsed = parseSocket(socketChannel, raw);
       if (parsed.error) return;
@@ -429,9 +430,9 @@ export function registerSocketHandlers(io) {
       if (!(await activeMembership(userId, channelId))) return;
       if (await directConversationBlocked(prisma, userId, channelId).catch(() => true)) return;
       fanOutTyping(channelId, true);
-    });
+    }));
 
-    socket.on("typing_stop", async (raw) => {
+    socket.on("typing_stop", guard("typing_stop", async (raw) => {
       if (tooManyEvents(userId, "typing", 30, 5_000)) return;
       const parsed = parseSocket(socketChannel, raw);
       if (parsed.error) return;
@@ -439,9 +440,9 @@ export function registerSocketHandlers(io) {
       if (!(await activeMembership(userId, channelId))) return;
       if (await directConversationBlocked(prisma, userId, channelId).catch(() => true)) return;
       fanOutTyping(channelId, false);
-    });
+    }));
 
-    socket.on("mark_read", async (raw) => {
+    socket.on("mark_read", guard("mark_read", async (raw) => {
       if (tooManyEvents(userId, "read", 100, 10_000)) return;
       try {
         const parsed = parseSocket(socketChannel, raw);
@@ -461,14 +462,14 @@ export function registerSocketHandlers(io) {
       } catch (e) {
         console.error("mark_read failed", e);
       }
-    });
+    }));
 
     // Notify members to refresh sidebar / join room when a DM or group is created via REST.
     // SECURITY: the payload must never decide who is notified or which room
     // we join. Membership is the only source of truth — otherwise any client
     // could subscribe to an arbitrary channel's room and read its live
     // messages, or spam `channel:new` at any user id it liked.
-    socket.on("channel_created", async (raw) => {
+    socket.on("channel_created", guard("channel_created", async (raw) => {
       if (tooManyEvents(userId, "channel_created", 5, 60_000)) return;
       try {
         const parsed = parseSocket(socketChannelCreated, raw);
@@ -486,9 +487,9 @@ export function registerSocketHandlers(io) {
       } catch (e) {
         console.error("channel_created relay failed", e);
       }
-    });
+    }));
 
-    socket.on("disconnect", async () => {
+    socket.on("disconnect", guard("disconnect", async () => {
       const wentOffline = removeSocket(userId, socket.id);
       if (wentOffline) {
         const lastSeen = new Date();
@@ -501,7 +502,7 @@ export function registerSocketHandlers(io) {
           await emitPresenceUpdate(io, userId);
         } catch {}
       }
-    });
+    }));
 
     // ---- async setup, AFTER the listeners are in place ----
     try {

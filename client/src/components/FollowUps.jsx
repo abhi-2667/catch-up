@@ -237,7 +237,7 @@ export default function FollowUps({ scope, channels, onClose, onOpenSource, onCh
                             </div>
                           </form>
                         ) : (
-                          <div className="min-w-0 flex-1">
+                          <div className="min-w-[12rem] flex-1">
                             <p className="whitespace-pre-wrap break-words text-sm font-medium leading-relaxed text-ink">{note.body}</p>
                             <p className="mt-1 truncate text-xs text-muted">{[note.sourcePreview && `“${note.sourcePreview}”`, !channelId && channelName(note.channelId)].filter(Boolean).join(" · ")}</p>
                             {note.remindAt && !note.completedAt && <p className="mt-1 text-xs text-muted">

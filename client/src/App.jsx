@@ -40,7 +40,7 @@ import ShortcutsDialog from "./components/ShortcutsDialog.jsx";
 import Toaster from "./components/Toaster.jsx";
 import ConfirmDialog from "./components/ConfirmDialog.jsx";
 import { toast } from "./lib/toast.js";
-import { playReceive, playSend } from "./lib/sound.js";
+import { playSend } from "./lib/sound.js";
 
 function dedupeMessages(list) {
   const seen = new Set();

@@ -4,7 +4,6 @@ import {
   NotebookPen,
   BookOpenCheck,
   ChevronRight,
-  Users,
   Pin,
   ArrowUpRight,
   PanelRight,

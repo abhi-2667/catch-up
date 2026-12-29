@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowLeft, Check, Download, Flag, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { api } from "../api.js";
 import { confirmDialog } from "../lib/confirm.js";
+import AppFooter from "./AppFooter.jsx";
 
 const tabs = [["OPEN", "Open"], ["RESOLVED", "Removed"], ["DISMISSED", "Dismissed"]];
 
@@ -67,8 +68,8 @@ export default function ModerationDashboard({ onBack }) {
   }
 
   return (
-    <main className="slim-scroll h-full overflow-y-auto bg-app text-ink">
-      <div className="mx-auto max-w-4xl px-4 pb-12 pt-6 sm:px-8 sm:pt-10">
+    <div className="slim-scroll flex h-full flex-col overflow-y-auto bg-app text-ink">
+      <main className="mx-auto w-full max-w-4xl flex-1 px-4 pb-12 pt-6 sm:px-8 sm:pt-10">
         <button type="button" className="btn-quiet -ml-2" onClick={onBack}><ArrowLeft size={17} /> Back to inbox</button>
         <header className="mt-4 flex items-start gap-3">
           <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-accent-surface text-accent-text"><ShieldCheck size={23} aria-hidden="true" /></span>
@@ -126,7 +127,8 @@ export default function ModerationDashboard({ onBack }) {
             {pending ? "Loading reports…" : "Load more reports"}
           </button>}
         </section>
-      </div>
-    </main>
+      </main>
+      <AppFooter innerClassName="max-w-4xl px-4 sm:px-8" />
+    </div>
   );
 }

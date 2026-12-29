@@ -26,6 +26,7 @@ import { notificationsState, enableNotifications, disableNotifications } from ".
 import { profileLink } from "../lib/profileLink.js";
 import { isMuted, setMuted } from "../lib/sound.js";
 import { getTheme, setTheme } from "../lib/theme.js";
+import AppFooter from "./AppFooter.jsx";
 import Avatar from "./Avatar.jsx";
 
 /* ------------------------------------------------------------------ */
@@ -161,6 +162,7 @@ function SecurityTab({ refreshUser }) {
   const { user } = useAuth();
   const [sessions, setSessions] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [busy, setBusy] = useState(false);
   // 2FA flow: idle → setup (QR shown) → codes (backup list, shown once) → enabled
   const [twoFA, setTwoFA] = useState(user?.totpEnabled ? "enabled" : "idle");
@@ -181,8 +183,9 @@ function SecurityTab({ refreshUser }) {
     try {
       const { sessions: list } = await api.sessions();
       setSessions(list);
+      setLoadError(false);
     } catch {
-      /* keep empty */
+      setLoadError(true);
     } finally {
       setLoading(false);
     }
@@ -328,6 +331,13 @@ function SecurityTab({ refreshUser }) {
           {loading ? (
             <div className="grid place-items-center py-6">
               <span className="h-5 w-5 animate-spin rounded-full border border-line border-t-accent" />
+            </div>
+          ) : loadError ? (
+            <div role="alert" className="flex items-center justify-between gap-3 rounded-lg border border-warn/35 bg-shell px-3 py-2 text-sm text-muted">
+              <span>Couldn’t load signed-in devices.</span>
+              <button type="button" className="font-medium text-accent-text" onClick={loadSessions}>
+                Try again
+              </button>
             </div>
           ) : sessions.length === 0 ? (
             <p className="rounded-lg border border-line bg-app px-4 py-3 text-[11.5px] text-muted">
@@ -899,8 +909,8 @@ export default function SettingsModal({
   );
 
   return (
-    <main className="slim-scroll h-full overflow-y-auto bg-app" aria-labelledby="settings-title">
-      <div className="mx-auto w-full max-w-5xl px-3 py-5 sm:px-8 sm:py-9">
+    <div className="slim-scroll flex h-full flex-col overflow-y-auto bg-app">
+      <main className="mx-auto w-full max-w-5xl flex-1 px-3 py-5 sm:px-8 sm:py-9" aria-labelledby="settings-title">
         <button type="button" onClick={onClose} aria-label="Back to chats" className="btn-quiet -ml-2 mb-3">
           <ArrowLeft size={16} aria-hidden="true" /> Back to inbox
         </button>
@@ -914,7 +924,8 @@ export default function SettingsModal({
             {body}
           </section>
         </div>
-      </div>
-    </main>
+      </main>
+      <AppFooter innerClassName="max-w-5xl px-3 sm:px-8" />
+    </div>
   );
 }

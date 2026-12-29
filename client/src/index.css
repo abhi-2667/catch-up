@@ -1076,11 +1076,13 @@ textarea {
 }
 
 .account-page {
+  display: flex;
+  flex-direction: column;
   height: 100%;
   overflow: auto;
   color: rgb(var(--ink));
   background: radial-gradient(ellipse at 50% -14%, rgb(var(--hue-blue) / .085), transparent 32rem), rgb(var(--app));
-  padding: clamp(1.4rem, 5vh, 3.2rem) 1rem 2rem;
+  padding: clamp(1.4rem, 5vh, 3.2rem) 1rem 0;
 }
 .account-header {
   display: flex;
@@ -1091,6 +1093,7 @@ textarea {
 .account-header .wordmark { font-size: 1.12rem; }
 .account-header .brand-mark { width: 1.95rem; height: 1.95rem; }
 .account-grid { width: min(100%, 28rem); margin: clamp(1.5rem, 6vh, 4rem) auto 0; }
+.account-page .account-grid { margin-bottom: 2.25rem; }
 .account-grid--with-guide {
   display: grid;
   width: min(100%, 49rem);
@@ -1504,3 +1507,47 @@ textarea {
 .landing-trust-strip .landing-essential-icon { background: transparent; }
 .landing-footer-simple { padding-block: 1rem; font-size: .8rem; }
 .landing-footer-simple .landing-nav-link { font-size: .8rem; }
+
+.app-footer {
+  flex: none;
+  margin-top: auto;
+  border-top: 1px solid rgb(var(--line) / .85);
+  background: linear-gradient(180deg, rgb(var(--shell) / .18), rgb(var(--shell) / .68));
+  color: rgb(var(--muted));
+}
+.app-footer-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .85rem 1.5rem;
+  margin-inline: auto;
+  padding-block: 1.15rem 1.3rem;
+}
+.app-footer-brand {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem .85rem;
+}
+.app-footer-home { @apply inline-flex min-h-9 items-center rounded-md; }
+.app-footer-brand .wordmark { font-size: .875rem; }
+.app-footer-brand .brand-mark { width: 1.45rem; height: 1.45rem; border-radius: .4rem; }
+.app-footer-brand p { @apply text-xs; color: rgb(var(--muted)); }
+.app-footer-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .3rem .95rem;
+  font-size: .75rem;
+}
+.app-footer-note,
+.app-footer-copy { @apply inline-flex items-center whitespace-nowrap; }
+.app-footer-note { gap: .35rem; }
+.app-footer-note svg { flex: none; color: rgb(var(--accent-text)); }
+.app-footer-copy { color: rgb(var(--muted) / .9); }
+.app-footer-link {
+  @apply -mr-2 inline-flex min-h-8 items-center gap-1 rounded-md px-2 font-medium text-ink transition-colors;
+}
+.app-footer-link:hover { @apply bg-hover text-accent-text; }
